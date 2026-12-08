@@ -1,0 +1,28 @@
+; Export table of the d3d9.dll proxy. It mirrors Windows' own 32-bit d3d9.dll
+; (SysWOW64, dumped 2026-10-26), including its ordinals, so anything the game
+; or its libraries import by name or by ordinal resolves.
+LIBRARY d3d9
+EXPORTS
+  Direct3DCreate9                            = Proxy_Direct3DCreate9                     @37
+  Direct3DCreate9Ex                          = Proxy_Direct3DCreate9Ex                   @38
+  D3DPERF_BeginEvent                         = Stub_D3DPERF_BeginEvent                   @27
+  D3DPERF_EndEvent                           = Stub_D3DPERF_EndEvent                     @28
+  D3DPERF_GetStatus                          = Stub_D3DPERF_GetStatus                    @29
+  D3DPERF_QueryRepeatFrame                   = Stub_D3DPERF_QueryRepeatFrame             @30
+  D3DPERF_SetMarker                          = Stub_D3DPERF_SetMarker                    @31
+  D3DPERF_SetOptions                         = Stub_D3DPERF_SetOptions                   @32
+  D3DPERF_SetRegion                          = Stub_D3DPERF_SetRegion                    @33
+  DebugSetLevel                              = Stub_DebugSetLevel                        @34
+  DebugSetMute                               = Stub_DebugSetMute                         @35
+  Direct3D9EnableMaximizedWindowedModeShim   = Stub_Direct3D9EnableMaximizedWindowedModeShim @36
+  Direct3DCreate9On12                        = Stub_Direct3DCreate9On12                  @20
+  Direct3DCreate9On12Ex                      = Stub_Direct3DCreate9On12Ex                @21
+  Direct3DShaderValidatorCreate9             = Stub_Direct3DShaderValidatorCreate9       @24
+  PSGPError                                  = Stub_PSGPError                            @25
+  PSGPSampleTexture                          = Stub_PSGPSampleTexture                    @26
+  Ordinal16                                  = Stub_Ordinal16                            @16 NONAME
+  Ordinal17                                  = Stub_Ordinal17                            @17 NONAME
+  Ordinal18                                  = Stub_Ordinal18                            @18 NONAME
+  Ordinal19                                  = Stub_Ordinal19                            @19 NONAME
+  Ordinal22                                  = Stub_Ordinal22                            @22 NONAME
+  Ordinal23                                  = Stub_Ordinal23                            @23 NONAME

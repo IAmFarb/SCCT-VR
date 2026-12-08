@@ -1,0 +1,24 @@
+{
+  "name": "stage5",
+  "steps": [
+    { "t": 0.0, "note": "goggles up to start (raise them first if needed); right hand resting low", "right": { "pos": [0.2, -0.4, -0.25], "grip": 0.0 } },
+    { "t": 0.5, "check": { "goggles_down": false } },
+    { "t": 0.6, "note": "5a: hand at the goggles, squeeze grip (grab), slide down 15 cm", "right": { "pos": [0.05, 0.06, -0.15] } },
+    { "t": 0.8, "right": { "grip": 1.0 } },
+    { "t": 0.9, "right": { "pos": [0.05, 0.0, -0.15] } },
+    { "t": 1.0, "right": { "pos": [0.05, -0.09, -0.15] } },
+    { "t": 1.2, "check": { "buttons_up": ["alt_fire"] }, "note": "the grip holding the goggles doesn't alt-fire" },
+    { "t": 1.3, "right": { "grip": 0.0, "pos": [0.2, -0.4, -0.25] } },
+    { "t": 3.0, "check": { "goggles_down": true } },
+    { "t": 3.2, "note": "grab again and slide up", "right": { "pos": [0.05, -0.04, -0.15] } },
+    { "t": 3.3, "right": { "grip": 1.0 } },
+    { "t": 3.4, "right": { "pos": [0.05, 0.0, -0.15] } },
+    { "t": 3.5, "right": { "pos": [0.05, 0.07, -0.15] } },
+    { "t": 3.6, "right": { "grip": 0.0, "pos": [0.2, -0.4, -0.25] } },
+    { "t": 5.5, "check": { "goggles_down": false } },
+    { "t": 5.6, "note": "grip with the arm reaching up and out (a ledge) must not lower them", "right": { "pos": [0.1, 0.25, -0.55], "grip": 1.0 } },
+    { "t": 5.8, "right": { "pos": [0.1, 0.0, -0.55] } },
+    { "t": 6.0, "right": { "grip": 0.0, "pos": [0.2, -0.4, -0.25] } },
+    { "t": 8.0, "check": { "goggles_down": false } }
+  ]
+}

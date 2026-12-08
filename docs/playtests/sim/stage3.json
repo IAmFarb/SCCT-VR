@@ -1,0 +1,43 @@
+{
+  "name": "stage3",
+  "steps": [
+    { "t": 0.0, "note": "neutral, standing in a level", "mark": true },
+
+    { "t": 0.5, "note": "walk forward", "left": { "stick": [0, 1] } },
+    { "t": 2.5, "check": { "moved_min_m": 0.5 }, "left": { "stick": [0, 0] }, "mark": true },
+
+    { "t": 3.0, "note": "look 90 degrees left, walk where the head faces", "head": { "ypr": [90, 0, 0] }, "left": { "stick": [0, 1] } },
+    { "t": 5.0, "check": { "moved_min_m": 0.5 }, "left": { "stick": [0, 0] }, "head": { "ypr": [0, 0, 0] }, "mark": true },
+
+    { "t": 5.5, "note": "turn right with the stick", "right": { "stick": [1, 0] } },
+    { "t": 6.5, "check": { "turned_min_deg": 30 }, "right": { "stick": [0, 0] } },
+    { "t": 6.9, "mark": true },
+
+    { "t": 7.0, "note": "crouch or stand (stick click toggles; works from either pose)", "right": { "click": true } },
+    { "t": 7.2, "right": { "click": false } },
+    { "t": 8.2, "check": { "eye_changed_min": 20 }, "mark": true },
+    { "t": 8.5, "note": "and back", "right": { "click": true } },
+    { "t": 8.7, "right": { "click": false } },
+    { "t": 9.7, "check": { "eye_changed_min": 20 } },
+
+    { "t": 10.0, "note": "night vision on (X)", "left": { "a": true } },
+    { "t": 10.2, "check": { "buttons_down": ["night_vision"] } },
+    { "t": 10.3, "left": { "a": false } },
+    { "t": 10.5, "check": { "buttons_up": ["night_vision"] } },
+    { "t": 11.0, "note": "night vision off", "left": { "a": true } },
+    { "t": 11.2, "left": { "a": false } },
+
+    { "t": 12.0, "note": "pause (menu button)", "left": { "menu": true } },
+    { "t": 12.2, "left": { "menu": false } },
+    { "t": 13.0, "check": { "screen": true, "buttons_up": ["fire", "crouch", "jump", "interact"] } },
+    { "t": 13.5, "note": "back out of the pause menu (B)", "right": { "b": true } },
+    { "t": 13.7, "right": { "b": false } },
+    { "t": 14.5, "check": { "screen": false } },
+
+    { "t": 15.0, "note": "quick inventory (hold left grip): the right stick picks an item instead of turning (BUG-016)", "mark": true, "left": { "grip": 1.0 } },
+    { "t": 15.3, "right": { "stick": [1, 0] } },
+    { "t": 16.0, "check": { "buttons_down": ["quick_inventory"], "turned_max_deg": 5 }, "right": { "stick": [0, 0] } },
+    { "t": 16.3, "left": { "grip": 0.0 } },
+    { "t": 16.8, "check": { "buttons_up": ["quick_inventory"] } }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "$comment": "Game-specific data. Pass 1 (auto-discover) done 2026-10-26 from docs/recon/classes.md: ue_class names are confirmed to exist in the packages. Offsets are still zero until pass 3 (in-VR adjustment). Never trust typed coordinates.",
+  "game": { "name": "Tom Clancy's Splinter Cell: Chaos Theory", "version": "1.05 (Ubisoft Connect)", "engine": "Unreal Engine 2 (licensee 124, package 100)", "exe_sha256": "78898D3946381360BB0E14DC672E24F371624998C5E59E853CF44499AA7B5905" },
+  "skeleton": { "head": "", "hand_l": "", "hand_r": "", "hips": "", "spine": [], "$todo": "bone names from ESam's mesh in Stage 1/7" },
+  "weapons": [
+    { "id": "sc20k",          "ue_class": "EMainGun",         "class": "rifle",   "grab_points": [], "two_handed": true,  "muzzle": [0,0,0], "magazine": { "type": "box",  "offset": [0,0,0] }, "holster": "shoulder_r", "reload": "manual", "ammo": "EAmmoF2000" },
+    { "id": "sc20k_sniper",   "ue_class": "EScopeAttachment", "class": "rifle",   "attachment_of": "sc20k", "ammo": "EAmmoSniper" },
+    { "id": "sc20k_shotgun",  "ue_class": "EShotgunAttach",   "class": "shotgun", "attachment_of": "sc20k", "ammo": "EAmmoShotgun" },
+    { "id": "sc20k_foregrip", "ue_class": "EForegripAttach",  "class": "rifle",   "attachment_of": "sc20k" },
+    { "id": "sc20k_launcher", "ue_class": "ELauncherAttach",  "class": "rifle",   "attachment_of": "sc20k", "ammo": ["ERingAirfoilRound", "EStickyShocker", "EStickyCamera", "EGazGrenade"] },
+    { "id": "fiveseven",      "ue_class": "EHandGun",         "class": "pistol",  "grab_points": [], "two_handed": false, "muzzle": [0,0,0], "magazine": { "type": "box",  "offset": [0,0,0] }, "holster": "hip_r", "reload": "manual", "ammo": "EAmmoFn7", "$note": "OCP lives on this weapon (no separate class found)" },
+    { "id": "knife",          "ue_class": "EKnife",           "class": "melee",   "grab_points": [], "two_handed": false, "muzzle": [0,0,0], "magazine": { "type": "none", "offset": [0,0,0] }, "holster": "chest", "reload": "auto" }
+  ],
+  "throwables": ["EFragGrenade", "EFlashGrenade", "ESmokeGrenade", "EChemicalFlare", "EFlare", "EWallMine"],
+  "gadgets": {
+    "goggles": "EGoggle",
+    "optic_cable": "EOpticCable",
+    "lockpick": "EPickLockSystem",
+    "hacking": "EHackingGameplay",
+    "medkit": "EMedKit",
+    "opsat": "",
+    "$todo": "OPSAT and OCP classes not found by name; locate in Stage 0/8 recon"
+  },
+  "holsters": { "hip_r": { "offset": [0,0,0] }, "hip_l": { "offset": [0,0,0] }, "shoulder_r": { "offset": [0,0,0] }, "chest": { "offset": [0,0,0] } },
+  "interactables": [
+    { "class": "EBaseDoor", "kind": "door", "grab": "handle" },
+    { "class": "ESwitchObject", "kind": "lever", "grab": "any" },
+    { "class": "EKeyButton", "kind": "button", "grab": "press" },
+    { "class": "EElevatorButton", "kind": "button", "grab": "press" },
+    { "class": "EGameplayObjectPickup", "kind": "pickup", "grab": "any" }
+  ],
+  "vehicles": [],
+  "ui": [],
+  "camera": {
+    "player_cam_class": "EPlayerCam",
+    "states": ["s_Following", "s_Offset", "s_Fixed"],
+    "functions": ["CalcView", "UpdateView", "UpdateRotation", "FollowingCalcView", "Shake", "Tilt", "Hit"],
+    "controller_class": "EPlayerController",
+    "controller_flags": ["bInCinematic", "bHideSam", "bLeftHandness", "bPeeking", "bInTransition"],
+    "$note": "Names from the package dump; nothing here is a confirmed hook until the game reacts (Stage 1)."
+  }
+}

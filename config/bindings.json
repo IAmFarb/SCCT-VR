@@ -1,0 +1,30 @@
+{
+  "$comment": "Action -> control per controller family. Code only ever refers to actions. 'dominant'/'off' are resolved through input.dominant_hand. 'generic' is the fallback; Touch-style mapping is the second fallback (SteamVR remaps Touch onto Steam Frame). Steam Frame is the user's controller: test on it first. Filled out in Stage 3.",
+  "families": ["frame", "touch", "index", "vive", "pico", "wmr", "psvr2", "generic"],
+  "actions": {
+    "move":        { "generic": "off.thumbstick" },
+    "turn":        { "generic": "dominant.thumbstick.x" },
+    "fire":        { "generic": "dominant.trigger" },
+    "scope":       { "generic": "off.trigger" },
+    "reload":      { "generic": "off.y" },
+    "wall_hug":    { "generic": "off.x" },
+    "grip_adjust": { "generic": "off.x.long" },
+    "quick_inventory": { "generic": "off.thumbstick.click" },
+    "grab_l":      { "generic": "left.grip" },
+    "grab_r":      { "generic": "right.grip" },
+    "crouch":      { "generic": "dominant.thumbstick.click" },
+    "item_menu":   { "generic": "dominant.thumbstick.click" },
+    "jump":        { "touch": "dominant.a", "frame": "dominant.a", "vive": "dominant.trackpad.click.up", "generic": "dominant.a" },
+    "alt_fire":    { "touch": "dominant.a", "frame": "dominant.a", "generic": "dominant.a" },
+    "interact":    { "touch": "dominant.b", "frame": "dominant.b", "generic": "dominant.b" },
+    "vr_menu":     { "touch": "left.menu+left.thumbstick.click", "frame": "left.menu.long", "generic": "left.menu.long" },
+    "game_pause":  { "touch": "left.menu.long", "frame": "right.menu", "generic": "right.menu" },
+    "objectives":  { "generic": "left.menu.tap" },
+    "skip_cutscene": { "generic": "right.a" },
+    "eev_vision":  { "generic": "dominant.thumbstick.up" },
+    "ui_select":   { "generic": "dominant.trigger" },
+    "ui_back":     { "generic": "dominant.b" },
+    "report_bug":  { "touch": "left.x+left.thumbstick.click", "frame": "left.x+left.thumbstick.click", "generic": "left.menu+left.trigger" },
+    "recenter":    { "generic": "off.y.long" }
+  }
+}

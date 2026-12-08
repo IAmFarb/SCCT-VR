@@ -1,0 +1,12 @@
+{
+  "name": "reverse",
+  "steps": [
+    { "t": 0.0, "note": "diagnostic: fast forward-to-back flips (see the 'reverse probe' lines in SCCTVR.log)", "mark": true },
+    { "t": 0.5, "left": { "stick": [0, 1] } },
+    { "t": 2.5, "note": "instant flip to full back", "left": { "stick": [0, -1] } },
+    { "t": 4.5, "check": { "moved_min_m": 0.5 }, "left": { "stick": [0, 0] } },
+    { "t": 5.0, "left": { "stick": [0, 0.5] } },
+    { "t": 7.0, "note": "flip from a walk", "left": { "stick": [0, -0.5] } },
+    { "t": 9.0, "left": { "stick": [0, 0] } }
+  ]
+}

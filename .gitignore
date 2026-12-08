@@ -1,0 +1,15 @@
+# Local backups of the user's save games: personal data, never committed
+backup/
+
+# Build output
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+.vs/
+
+# Runtime logs
+*.log

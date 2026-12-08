@@ -1,0 +1,12 @@
+run 'stage3' started: 25 steps, 14.5 s
+  t= 2.50 PASS moved_min_m (moved 3.92 m)
+  t= 5.00 PASS moved_min_m (moved 3.61 m)
+  t= 6.50 PASS turned_min_deg (turned 120.0 deg)
+  t= 8.20 FAIL eye_below (eye height 64.0)
+  t= 9.70 FAIL eye_above (eye height 36.5)
+  t=10.20 PASS buttons_down (held [night_vision])
+  t=10.50 PASS buttons_up (held [])
+  t=13.00 PASS buttons_up (held [])
+  t=13.00 PASS screen (screen moment yes)
+  t=14.50 PASS screen (screen moment no)
+run 'stage3' finished: 8 passed, 2 failed -> FAIL

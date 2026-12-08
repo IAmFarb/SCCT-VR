@@ -1,0 +1,1 @@
+MinHook v1.3.4 (https://github.com/TsudaKageyu/minhook, commit c3fcafdc), vendored 2026-10-26: include/, src/, LICENSE.txt only. BSD-2-Clause.

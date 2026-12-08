@@ -1,0 +1,11 @@
+run 'stage4' started: 34 steps, 16.5 s
+  t= 2.00 PASS eye_changed_min (eye height 64.0 -> 36.5)
+  t= 2.60 PASS eye_changed_max (eye height 36.5 -> 36.5) - head still down: Sam must STAY crouched (PLAYTEST-4a: the view bounced every 0.5 s)
+  t= 4.00 PASS eye_changed_max (eye height 36.5 -> 36.5) - still down
+  t= 5.60 PASS eye_changed_min (eye height 36.5 -> 64.0)
+  t= 7.00 PASS eye_changed_max (eye height 64.0 -> 64.0) - standing still: Sam must STAY standing
+  t= 8.70 PASS eye_changed_max (eye height 64.0 -> 64.0)
+  t=10.50 PASS moved_min_m (moved 5.00 m)
+  t=13.50 PASS moved_min_m (moved 0.91 m)
+  t=16.50 PASS moved_min_m (moved 0.80 m)
+run 'stage4' finished: 9 passed, 0 failed -> PASS

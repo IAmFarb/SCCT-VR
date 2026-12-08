@@ -1,0 +1,6 @@
+run 'stage4' started: 9 steps, 8.0 s
+  t= 2.00 PASS eye_changed_min (eye height 64.0 -> 36.5)
+  t= 4.00 PASS eye_changed_min (eye height 36.5 -> 64.0)
+  t= 6.00 PASS eye_above (eye height 64.0)
+  t= 8.00 PASS moved_min_m (moved 4.94 m)
+run 'stage4' finished: 4 passed, 0 failed -> PASS

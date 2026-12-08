@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SCCT-VR Hand Editor</title>
+<style>
+  :root { --bg:#16181d; --panel:#1d2026; --line:#2c3038; --text:#d6d9de; --dim:#8a919c; --accent:#2f6fd6; --ok:#5fcf80; --warn:#e0a040; --input:#111317; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 "Segoe UI", system-ui, sans-serif; }
+  #app { display:flex; height:100%; }
+  #side { width:430px; min-width:430px; background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:10px 12px 40px; }
+  #view { flex:1; position:relative; }
+  #gl { width:100%; height:100%; display:block; cursor:grab; }
+  h1 { font-size:17px; margin:2px 0 10px; font-weight:600; }
+  h2 { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:18px 0 6px; font-weight:600; display:flex; align-items:center; gap:6px; }
+  h2 .sp { flex:1; }
+  .row { display:flex; align-items:center; gap:8px; margin:5px 0; }
+  .row label.k { width:84px; color:var(--dim); }
+  select, input[type=number] { background:var(--input); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
+  select { flex:1; }
+  input[type=number] { width:70px; text-align:right; }
+  input[type=range] { flex:1; accent-color:#6aa7ff; }
+  button { background:#262a31; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:5px 10px; font:inherit; cursor:pointer; }
+  button:hover { background:#2e333b; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  .note { color:var(--dim); font-size:12px; margin:4px 0; }
+  .status { font-size:12px; margin:6px 0; min-height:17px; }
+  .status.ok { color:var(--ok); } .status.warn { color:var(--warn); }
+  details { border:1px solid var(--line); border-radius:5px; margin:6px 0; background:#1a1d22; }
+  details summary { padding:6px 8px; cursor:pointer; font-weight:600; }
+  details.sel { border-color:#6aa7ff; }
+  details .body { padding:2px 10px 8px; }
+  .slider label.k { width:60px; }
+  #toolbar { position:absolute; top:10px; left:10px; right:10px; display:flex; flex-wrap:wrap; gap:6px; pointer-events:none; }
+  #toolbar > * { pointer-events:auto; }
+  #toolbar label { background:#262a31; border:1px solid var(--line); border-radius:4px; padding:5px 9px; display:flex; gap:6px; align-items:center; cursor:pointer; }
+  #hint { position:absolute; bottom:10px; left:10px; color:var(--dim); font-size:12px; pointer-events:none; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; color:var(--dim); padding:40px; pointer-events:none; }
+  .auto { display:flex; gap:4px; align-items:center; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <h1>SCCT-VR Hand Editor</h1>
+    <div class="row"><label class="k">Model</label><select id="model"></select></div>
+    <div class="note" id="modelInfo">No models yet. Pick a wait time, press Capture, put the headset on and hold a gun, a magazine, the knife or a throwable (or grip a ledge, pipe or ladder) until the long beep.</div>
+    <div class="row">
+      <button class="primary" id="capture" title="Copies the item in your hand and Sam's hands from the running game">Capture from game</button>
+      <button id="reload" title="Read the model and your saved settings again">Reload</button>
+      <button id="undo">Undo</button>
+      <button id="redo">Redo</button>
+      <button id="copyLR" title="Copies the left hand's finger bends (and, on a ledge, pipe or ladder, its place) onto the right hand, mirrored, and saves">Left hand → right</button>
+      <button id="copyRL" title="Copies the right hand's finger bends (and, on a ledge, pipe or ladder, its place) onto the left hand, mirrored, and saves">Right hand → left</button>
+    </div>
+    <div class="status" id="status"></div>
+    <div class="row"><label class="k">Wait</label><select id="captureDelay" title="Time to put the headset on and take hold before the capture">
+      <option value="0">Capture straight away</option><option value="5">Capture after 5 s</option><option value="10" selected>Capture after 10 s</option><option value="15">Capture after 15 s</option><option value="30">Capture after 30 s</option>
+    </select></div>
+
+    <h2><span id="placeTitle">Item against the hand</span> <span class="sp"></span><button id="resetPlace">Reset</button></h2>
+    <div class="note" id="placeNote">Moves along and turns about the item's own axes. Changes go into the game as you move them.</div>
+    <div id="place"></div>
+
+    <h2 id="fingerTitle">Fingers <span class="sp"></span><button id="autoAll">All auto</button></h2>
+    <div class="note" id="fingerNote">How closed each finger of the hand holding the item is. Untick auto to set it. Click a joint in the view to pick its finger.</div>
+    <div id="fingers"></div>
+
+    <h2>Sam's hands: finger lengths <span class="sp"></span><button id="resetShape">Reset</button></h2>
+    <div class="note">The same on every level and with every item (100% = as the game models them). Changes go into the game as you move them.</div>
+    <div id="shapeOpts"></div>
+
+    <h2>Lock-on: climbing and holding guards</h2>
+    <div class="note">How a hand that grips a ledge, pipe or ladder (or holds a guard) is shown. Takes effect in the game straight away.</div>
+    <div id="lockOpts"></div>
+  </div>
+  <div id="view">
+    <canvas id="gl"></canvas>
+    <div id="toolbar">
+      <button data-view="right">Right</button><button data-view="left">Left</button><button data-view="top">Top</button>
+      <button data-view="front">Front</button><button data-view="back">Back</button><button data-view="under">Under</button>
+      <label><input type="checkbox" id="seeThrough"> See-through hands</label>
+      <label><input type="checkbox" id="showItem" checked> Item</label>
+      <label><input type="checkbox" id="showOther" checked> Other hand</label>
+      <label><input type="checkbox" id="showAxes" checked> Axes</label>
+      <label><input type="checkbox" id="showJoints" checked> Joints</label>
+      <label title="The item stays where it was captured and Sam's hand moves around it (the same setting, seen from the item)"><input type="checkbox" id="moveHand" checked> Move the hand</label>
+      <label title="Drag a finger to move just that finger (right-drag or Shift+drag turns it sideways - its spread). Alt+drag does it too with this off."><input type="checkbox" id="dragFingers"> Drag fingers</label>
+    </div>
+    <div id="hint">Drag a model (the item or a hand): move it · Right-drag (or Shift+drag) a model: turn it · Drag a white joint dot: bend it · "Drag fingers" on (or Alt): drag a finger to move it, right-drag to spread it · Drag empty space: turn the view · Right-drag empty space: pan · Wheel: zoom</div>
+    <div id="empty">Nothing to show yet.<br>Start the game, hold a gun, a magazine, the knife or a throwable, and press <b>Capture from game</b>.</div>
+  </div>
+</div>
+<script>
+"use strict";
+// ---------------------------------------------------------------- math (column-major 4x4, quaternions [x,y,z,w])
+const V = {
+  add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]], sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], mul:(a,s)=>[a[0]*s,a[1]*s,a[2]*s],
+  dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+  len:a=>Math.hypot(a[0],a[1],a[2]), norm:a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l];}
+};
+const Q = {
+  mul:(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1], a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0], a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3], a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]],
+  conj:q=>[-q[0],-q[1],-q[2],q[3]],
+  norm:q=>{const l=Math.hypot(q[0],q[1],q[2],q[3])||1;return q.map(x=>x/l);},
+  rot:(q,v)=>{const p=Q.mul(Q.mul(q,[v[0],v[1],v[2],0]),Q.conj(q));return [p[0],p[1],p[2]];},
+  axis:(ax,deg)=>{const h=deg*Math.PI/360,s=Math.sin(h);return [ax[0]*s,ax[1]*s,ax[2]*s,Math.cos(h)];},
+  // tilt about x (right), yaw about y (up), roll about z (back): q = yaw * tilt * roll
+  fromEuler:(tilt,yaw,roll)=>Q.mul(Q.mul(Q.axis([0,1,0],yaw),Q.axis([1,0,0],tilt)),Q.axis([0,0,1],roll)),
+  toEuler:q=>{q=Q.norm(q);const [x,y,z,w]=q;
+    const m02=2*(x*z+y*w), m22=1-2*(x*x+y*y), m10=2*(x*y+z*w), m11=1-2*(x*x+z*z), m12=2*(y*z-x*w);
+    const d=180/Math.PI; return [Math.asin(Math.max(-1,Math.min(1,-m12)))*d, Math.atan2(m02,m22)*d, Math.atan2(m10,m11)*d];}
+};
+const M = {
+  persp:(fovy,asp,n,f)=>{const t=1/Math.tan(fovy/2);return [t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)/(n-f),-1, 0,0,2*f*n/(n-f),0];},
+  mul:(a,b)=>{const o=new Array(16).fill(0);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s;}return o;},
+  lookAt:(eye,at,up)=>{const z=V.norm(V.sub(eye,at)),x=V.norm(V.cross(up,z)),y=V.cross(z,x);
+    return [x[0],y[0],z[0],0, x[1],y[1],z[1],0, x[2],y[2],z[2],0, -V.dot(x,eye),-V.dot(y,eye),-V.dot(z,eye),1];},
+  fromQT:(q,t)=>{const [x,y,z,w]=q;return [1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w),0, 2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w),0, 2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y),0, t[0],t[1],t[2],1];},
+  ident:()=>[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]
+};
+// 3x4 affine rows [m00 m01 m02 t0, m10 .. t1, m20 .. t2] (the mod's handpal::Affine)
+const A = {
+  apply:(a,v)=>[a[0]*v[0]+a[1]*v[1]+a[2]*v[2]+a[3], a[4]*v[0]+a[5]*v[1]+a[6]*v[2]+a[7], a[8]*v[0]+a[9]*v[1]+a[10]*v[2]+a[11]],
+  mul:(a,b)=>{const o=new Array(12);for(let i=0;i<3;i++){for(let j=0;j<3;j++)o[i*4+j]=a[i*4]*b[j]+a[i*4+1]*b[4+j]+a[i*4+2]*b[8+j];o[i*4+3]=a[i*4]*b[3]+a[i*4+1]*b[7]+a[i*4+2]*b[11]+a[i*4+3];}return o;},
+  inv:a=>{const [m00,m01,m02,t0,m10,m11,m12,t1,m20,m21,m22,t2]=a;
+    const det=m00*(m11*m22-m12*m21)-m01*(m10*m22-m12*m20)+m02*(m10*m21-m11*m20);
+    if (Math.abs(det)<1e-12) return [1,0,0,0, 0,1,0,0, 0,0,1,0];
+    const d=1/det, r=[(m11*m22-m12*m21)*d,(m02*m21-m01*m22)*d,(m01*m12-m02*m11)*d, (m12*m20-m10*m22)*d,(m00*m22-m02*m20)*d,(m02*m10-m00*m12)*d,
+      (m10*m21-m11*m20)*d,(m01*m20-m00*m21)*d,(m00*m11-m01*m10)*d];
+    return [r[0],r[1],r[2],-(r[0]*t0+r[1]*t1+r[2]*t2), r[3],r[4],r[5],-(r[3]*t0+r[4]*t1+r[5]*t2), r[6],r[7],r[8],-(r[6]*t0+r[7]*t1+r[8]*t2)];},
+  // a stretch by s along unit axis d, about point p
+  stretch:(d,p,s)=>{const S=[0,1,2].map(i=>[0,1,2].map(j=>(i===j?1:0)+(s-1)*d[i]*d[j]));
+    const sp=[0,1,2].map(i=>S[i][0]*p[0]+S[i][1]*p[1]+S[i][2]*p[2]);
+    return [S[0][0],S[0][1],S[0][2],p[0]-sp[0], S[1][0],S[1][1],S[1][2],p[1]-sp[1], S[2][0],S[2][1],S[2][2],p[2]-sp[2]];},
+  // a turn of phi about axis through pivot (the mod's JointTurn)
+  turn:(axis,pivot,phi)=>{const c=Math.cos(phi),s=Math.sin(phi),t=1-c,[x,y,z]=axis;
+    const R=[t*x*x+c,t*x*y-s*z,t*x*z+s*y, t*x*y+s*z,t*y*y+c,t*y*z-s*x, t*x*z-s*y,t*y*z+s*x,t*z*z+c];
+    const rp=[R[0]*pivot[0]+R[1]*pivot[1]+R[2]*pivot[2],R[3]*pivot[0]+R[4]*pivot[1]+R[5]*pivot[2],R[6]*pivot[0]+R[7]*pivot[1]+R[8]*pivot[2]];
+    return [R[0],R[1],R[2],pivot[0]-rp[0], R[3],R[4],R[5],pivot[1]-rp[1], R[6],R[7],R[8],pivot[2]-rp[2]];}
+};
+
+// ---------------------------------------------------------------- server
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method:"POST", body});
+  if (!r.ok) throw new Error(path + ": " + r.status);
+  return r;
+}
+function stripJson(t) { return JSON.parse(t.replace(/^﻿/, "")); }
+
+// ---------------------------------------------------------------- state
+const FINGERS = ["Thumb", "Index finger", "Middle finger", "Ring + little"], FKEYS = ["thumb","index","middle","ring"];
+let model = null;      // the captured file
+let settings = {};     // the mod's settings (defaults, then user.json)
+let st = null;         // {pos:[cm], ang:[deg], fingers:[4 x (null|0..1)]}
+let history = [], future = [], selFinger = -1, selJoint = -1;
+const statusEl = document.getElementById("status");
+function status(msg, cls) { statusEl.textContent = msg; statusEl.className = "status " + (cls || ""); }
+
+function jobOf(m) { return m.kind === "gun" ? (m.name === "SC-20K" ? "rifle" : "pistol") : m.kind === "mag" ? "mag" : m.kind === "knife" ? "knife" : null; }
+// What the hand holds, as the game names its joint settings (body.pose_<what>_<l|r>_<finger>_<knuckle|tip>).
+function poseWhat(m) {
+  if (m.kind === "gun" || m.kind === "mag" || m.kind === "knife") return jobOf(m);
+  if (m.kind === "throwable") return "throw";
+  if (m.kind === "hands") return "empty";   // 9b: Sam's empty hands (body.pose_empty_*, every level)
+  if (m.kind === "lock") { const g = (m.keys.match(/^body[.]lock_([a-z]+)_$/) || [])[1]; return g || null; }
+  return null;
+}
+function poseHandsOf(m) { return m.kind === "hands" ? [0,1] : m.kind === "lock" ? [0,1].filter(h => m.lock && m.lock[h]) : m.support ? [m.hand, m.support.hand] : [m.hand]; }
+// What a hand holds: the rifle's front hand is "front", the rest as the capture.
+function whatFor(m, h) { return m.support && h === m.support.hand ? "front" : poseWhat(m); }
+function poseKey(what, h, f, j) { return `body.pose_${what}_${h ? "r" : "l"}_${FKEYS[f]}_${j >= 3 ? "m" + "xyz"[j - 3] : j === 2 ? "spread" : j ? "tip" : "knuckle"}`; }   // j: 0 knuckle, 1 tip, 2 spread, 3-5 moved x/y/z (9b)
+function num(k, d) { const v = settings[k]; return typeof v === "number" ? v : d; }
+
+function stateFromSettings() {
+  // A gun hand not saved on its own yet: the game uses the shared placement, which the capture reports (model.adjust).
+  const k = model.keys, own = !((model.kind === "gun" || model.kind === "knife") && num(k+"saved", 0) < 0.5), n = (key, d) => own ? num(key, d) : d;
+  const q = Q.norm([n(k+"qx",model.adjust.q[0]), n(k+"qy",model.adjust.q[1]), n(k+"qz",model.adjust.q[2]), n(k+"qw",model.adjust.q[3])]);
+  const z = model.kind === "throwable" ? -4 : 0;
+  const s = { pos:[n(k+"x",model.adjust.t[0]*100), n(k+"y",model.adjust.t[1]*100), n(k+"z",model.adjust.t[2]*100 || z)], ang:Q.toEuler(q), fingers:[null,null,null,null] };
+  const job = jobOf(model);
+  if (job) for (let f = 0; f < 4; f++) { const v = num(`body.finger_${job}_${FKEYS[f]}`, -1); s.fingers[f] = v >= 0 ? v : null; }
+  s.joints = [[null,null,null,null],[null,null,null,null]];   // each finger's [knuckle, tip] bend in degrees, or null (the grip decides)
+  if (poseWhat(model)) for (const h of poseHandsOf(model)) for (let f = 0; f < 4; f++) {
+    const what = whatFor(model, h), kv = num(poseKey(what, h, f, 0), -999), tv = num(poseKey(what, h, f, 1), -999);
+    if (kv > -900 || tv > -900) s.joints[h][f] = [kv > -900 ? kv : 0, tv > -900 ? tv : 0];
+  }
+  // 9b (user: "Let me spread the fingers for every object"): each finger turned sideways (degrees), for what each hand holds.
+  s.spread = [0,1].map(h => [0,1,2,3].map(f => poseWhat(model) && poseHandsOf(model).includes(h) ? num(poseKey(whatFor(model, h), h, f, 2), 0) : 0));
+  if (model.kind === "hands") s.spreadFist = [0,1].map(h => [0,1,2,3].map(f => num(poseKey("fist", h, f, 2), 0)));
+  // 9b (user: "I want to be able to move the finger models freely"): each finger moved whole (its hand's still-pose space, ~cm).
+  const mv = (what, h, f) => [0,1,2].map(i => num(poseKey(what, h, f, 3 + i), 0));
+  s.move = [0,1].map(h => [0,1,2,3].map(f => poseWhat(model) && poseHandsOf(model).includes(h) ? mv(whatFor(model, h), h, f) : [0,0,0]));
+  if (model.kind === "hands") s.moveFist = [0,1].map(h => [0,1,2,3].map(f => mv("fist", h, f)));
+  if (model.support) {   // the rifle's front hand, in the gun's frame: as saved, else where the capture had it
+    const sp = model.support, saved = num("weapons.support_saved", 0) > 0.5;
+    const q = saved ? Q.norm([num("weapons.support_qx",0), num("weapons.support_qy",0), num("weapons.support_qz",0), num("weapons.support_qw",1)]) : Q.norm(sp.q);
+    s.sup = { pos: saved ? [num("weapons.support_x",0), num("weapons.support_y",0), num("weapons.support_z",0)] : V.mul(sp.t, 100), ang: Q.toEuler(q) };
+    s.supStart = JSON.stringify(s.sup);   // (written only once it's moved: the game's own pose for it stays till then)
+  }
+  if (model.kind === "hands") {   // 9b: each empty hand's place on its controller (body.hand_offset_<l|r>_*), and the move made here (base frame)
+    s.handOff = [0,1].map(h => { const p = "body.hand_offset_" + (h ? "r_" : "l_");
+      return { q: Q.norm([num(p+"qx",0), num(p+"qy",0), num(p+"qz",0), num(p+"qw",1)]), t: [num(p+"x",0) / 100, num(p+"y",0) / 100, num(p+"z",0) / 100] }; });
+    s.handD = [{q:[0,0,0,1], t:[0,0,0]}, {q:[0,0,0,1], t:[0,0,0]}];
+    s.fist = [0,1].map(h => [0,1,2,3].map(f => { const kv = num(poseKey("fist", h, f, 0), -999), tv = num(poseKey("fist", h, f, 1), -999);
+      return kv > -900 || tv > -900 ? [kv > -900 ? kv : 0, tv > -900 ? tv : 0] : null; }));   // 9b: the closed fist
+  }
+  if (model.kind === "lock") {   // each hand's offset from where Sam's grab puts it, and the lock-on switches
+    s.lock = [0,1].map(h => { const p = k + (h ? "r_" : "l_");
+      return { pos:[num(p+"x",0), num(p+"y",0), num(p+"z",0)], ang:Q.toEuler(Q.norm([num(p+"qx",0), num(p+"qy",0), num(p+"qz",0), num(p+"qw",1)])) }; });
+  }
+  return s;
+}
+const clone = s => JSON.parse(JSON.stringify(s));
+
+// ---------------------------------------------------------------- writing to the game
+let pending = {}, flushTimer = 0;
+function queueWrite(all) {
+  if (!model) return;
+  if (model.support && st.sup && JSON.stringify(st.sup) !== st.supStart) {   // the rifle's front hand (weapons.support_*, cm and a turn, in the gun's frame)
+    const sq = Q.fromEuler(st.sup.ang[0], st.sup.ang[1], st.sup.ang[2]);
+    ["x","y","z"].forEach((n, i) => pending["weapons.support_" + n] = st.sup.pos[i].toFixed(3));
+    ["qx","qy","qz","qw"].forEach((n, i) => pending["weapons.support_" + n] = sq[i].toFixed(5));
+    pending["weapons.support_saved"] = "1";
+  }
+  if (poseWhat(model) && st.joints) for (const h of poseHandsOf(model)) for (let f = 0; f < 4; f++) for (let j = 0; j < 2; j++)
+    pending[poseKey(whatFor(model, h), h, f, j)] = st.joints[h][f] ? st.joints[h][f][j].toFixed(1) : "-999";
+  if (poseWhat(model) && st.spread) for (const h of poseHandsOf(model)) for (let f = 0; f < 4; f++) pending[poseKey(whatFor(model, h), h, f, 2)] = st.spread[h][f].toFixed(1);   // 9b
+  if (poseWhat(model) && st.move) for (const h of poseHandsOf(model)) for (let f = 0; f < 4; f++) for (let i = 0; i < 3; i++) pending[poseKey(whatFor(model, h), h, f, 3 + i)] = st.move[h][f][i].toFixed(2);   // 9b
+  if (model.kind === "hands") {   // 9b: the joints, and each moved hand's new place on its controller
+    if (st.fist) for (let h = 0; h < 2; h++) for (let f = 0; f < 4; f++) for (let j = 0; j < 2; j++)
+      pending[poseKey("fist", h, f, j)] = st.fist[h][f] ? st.fist[h][f][j].toFixed(1) : "-999";
+    if (st.spreadFist) for (let h = 0; h < 2; h++) for (let f = 0; f < 4; f++) pending[poseKey("fist", h, f, 2)] = st.spreadFist[h][f].toFixed(1);   // 9b
+    if (st.moveFist) for (let h = 0; h < 2; h++) for (let f = 0; f < 4; f++) for (let i = 0; i < 3; i++) pending[poseKey("fist", h, f, 3 + i)] = st.moveFist[h][f][i].toFixed(2);   // 9b
+    if (st.handD) [0,1].forEach(h => {
+      const D = st.handD[h];
+      if (Math.abs(D.q[3]) > 0.999999 && V.len(D.t) < 1e-6) return;   // not moved here
+      // The move (base frame) in tracking space: B D B^-1, B the base frame -> tracking.
+      const bq = baseQ, bt = baseT, dq = Q.mul(Q.mul(bq, D.q), Q.conj(bq));
+      const dt = V.sub(V.add(Q.rot(bq, D.t), bt), Q.rot(dq, bt));
+      // The hand was drawn at G O0 (G its controller at the capture, O0 its saved offset); now at Dt G O0: O = G^-1 Dt G O0.
+      const g = model[h ? "grip_right" : "grip_left"], gq = Q.norm(g.q), gqi = Q.conj(gq), O0 = st.handOff[h];
+      const DGq = Q.mul(dq, gq), DGt = V.add(Q.rot(dq, g.t), dt);   // Dt G
+      const Aq = Q.mul(DGq, O0.q), At = V.add(Q.rot(DGq, O0.t), DGt);   // Dt G O0
+      const oq = Q.norm(Q.mul(gqi, Aq)), ot = Q.rot(gqi, V.sub(At, g.t));   // G^-1 (...)
+      const p = "body.hand_offset_" + (h ? "r_" : "l_");
+      ["x","y","z"].forEach((n, i) => pending[p+n] = (ot[i] * 100).toFixed(3));
+      ["qx","qy","qz","qw"].forEach((n, i) => pending[p+n] = oq[i].toFixed(5));
+    });
+    if (!flushTimer) flushTimer = setTimeout(flush, 120);
+    return;
+  }
+  const k = model.keys, q = Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]);
+  if (model.kind === "lock") {
+    st.lock.forEach((o, h) => { if (!model.lock[h]) return; const p = k + (h ? "r_" : "l_"), lq = Q.fromEuler(o.ang[0], o.ang[1], o.ang[2]);
+      pending[p+"x"] = o.pos[0].toFixed(3); pending[p+"y"] = o.pos[1].toFixed(3); pending[p+"z"] = o.pos[2].toFixed(3);
+      ["qx","qy","qz","qw"].forEach((n,i) => pending[p+n] = lq[i].toFixed(5)); });
+    if (!flushTimer) flushTimer = setTimeout(flush, 120);
+    return;
+  }
+  pending[k+"x"] = st.pos[0].toFixed(3); pending[k+"y"] = st.pos[1].toFixed(3); pending[k+"z"] = st.pos[2].toFixed(3);
+  ["qx","qy","qz","qw"].forEach((n,i) => pending[k+n] = q[i].toFixed(5));
+  if (model.kind === "throwable" || model.kind === "gun" || model.kind === "knife") pending[k+"saved"] = "1";   // a gun: this hand's own from now on
+  const job = jobOf(model);
+  if (job) for (let f = 0; f < 4; f++) pending[`body.finger_${job}_${FKEYS[f]}`] = st.fingers[f] === null ? "-1" : st.fingers[f].toFixed(3);
+  if (!flushTimer) flushTimer = setTimeout(flush, 120);
+}
+async function flush() {
+  flushTimer = 0;
+  const body = Object.entries(pending).map(([k,v]) => k + "=" + v).join("\n");
+  pending = {};
+  if (!body) return;
+  try { await api("/api/set", body); status("Saved - the game shows it straight away.", "ok"); }
+  catch (e) { status("Couldn't save: " + e.message, "warn"); }
+}
+function commit() { history.push(clone(st)); if (history.length > 200) history.shift(); future = []; }
+
+// ---------------------------------------------------------------- panel
+function slider(parent, label, min, max, step, get, set, unit) {
+  const row = document.createElement("div"); row.className = "row slider";
+  row.innerHTML = `<label class="k">${label}</label><input type="range" min="${min}" max="${max}" step="${step}"><input type="number" step="${step}">`;
+  const r = row.children[1], n = row.children[2];
+  const show = () => { const v = get(); r.value = v; n.value = (+v).toFixed(step < 1 ? 1 : 0); };
+  let started = false;
+  const change = v => { if (!started) { commit(); started = true; } set(Math.max(min, Math.min(max, +v))); n.value = (+get()).toFixed(step < 1 ? 1 : 0); r.value = get(); rebuild(); queueWrite(); };
+  r.addEventListener("input", () => change(r.value));
+  r.addEventListener("change", () => started = false);
+  n.addEventListener("change", () => { change(n.value); started = false; });
+  n.addEventListener("keydown", e => { if (e.key === "Enter") { change(n.value); started = false; n.select(); } });
+  parent.appendChild(row);
+  return show;
+}
+let shows = [];
+function buildPanel() {
+  shows = [];
+  const place = document.getElementById("place"), fingers = document.getElementById("fingers");
+  place.innerHTML = ""; fingers.innerHTML = "";
+  if (!model) return;
+  const lock = model.kind === "lock";
+  document.getElementById("placeTitle").textContent = lock ? "Lock-on hand poses" : "Item against the hand";
+  document.getElementById("placeNote").textContent = lock
+    ? "A hand gripping a ledge, pipe or ladder snaps onto it (or, holding a guard, goes where Sam's grab has it). Move and turn each hand from there - x runs across the grip, z along the pole. Changes go into the game as you move them."
+    : "Moves along and turns about the item's own axes. Changes go into the game as you move them.";
+  document.getElementById("fingerNote").textContent = "Bend each finger's knuckle and tip (degrees). Untick auto to set a finger; auto lets the grip bend it.";
+  if (lock) { buildLockPanel(place); buildJoints(fingers); return; }
+  if (model.kind === "hands") {   // 9b: Sam's empty hands - no item; each joint as his resting hand, on every level
+    document.getElementById("placeTitle").textContent = "Sam's empty hands";
+    document.getElementById("placeNote").textContent = "His hands when they hold nothing, on every level. Drag a hand to move it on your controller (right-drag turns it). Pick Open hand or Closed fist, then untick auto on a finger to set its knuckle and tip in that shape; in the game your grip blends from the open hand to the fist.";
+    const shape = document.createElement("div"); shape.className = "row";   // 9b: which shape the joints edit
+    shape.innerHTML = `<label class="k">Shape</label><select><option value="open">Open hand (grip let go)</option><option value="fist">Closed fist (grip squeezed)</option></select>`;
+    const ss = shape.querySelector("select"); ss.value = editFist ? "fist" : "open";
+    ss.addEventListener("change", () => { editFist = ss.value === "fist"; buildPanel(); rebuild(); });
+    fingers.appendChild(shape);
+    buildJoints(fingers); return;
+  }
+  const names = ["x right","y up","z back","tilt","yaw","roll"];
+  for (let i = 0; i < 3; i++) shows.push(slider(place, names[i] + " cm", -30, 30, 0.1, () => st.pos[i], v => st.pos[i] = v));
+  for (let i = 0; i < 3; i++) shows.push(slider(place, names[3+i] + " °", -180, 180, 0.5, () => st.ang[i], v => st.ang[i] = v));
+  if (model.support && st.sup) {   // the rifle's front hand, moved and turned along the gun's own axes
+    const d = document.createElement("details"); d.open = true;
+    d.innerHTML = `<summary>Front hand (on the SC-20K's front)</summary><div class="body"></div>`;
+    const body = d.querySelector(".body");
+    for (let i = 0; i < 3; i++) shows.push(slider(body, names[i] + " cm", -40, 40, 0.1, () => st.sup.pos[i], v => st.sup.pos[i] = v));
+    for (let i = 0; i < 3; i++) shows.push(slider(body, names[3+i] + " °", -180, 180, 0.5, () => st.sup.ang[i], v => st.sup.ang[i] = v));
+    place.appendChild(d);
+  }
+  const job = jobOf(model);
+  document.getElementById("fingerNote").textContent = job
+    ? "How closed each finger of the hand holding the item is (0 open, 100 closed). Untick auto to set it. Click a joint in the view to pick its finger."
+    : "Bend each finger's knuckle and tip (degrees). Untick auto to set a finger; auto lets the grip bend it.";
+  if (!job) { buildJoints(fingers); return; }
+  for (let f = 0; f < 4; f++) {
+    const d = document.createElement("details"); d.open = true; d.id = "finger" + f;
+    d.innerHTML = `<summary>${FINGERS[f]}</summary><div class="body"></div>`;
+    const body = d.querySelector(".body");
+    const auto = document.createElement("label"); auto.className = "auto";
+    auto.innerHTML = `<input type="checkbox"> auto (the game's grip decides)`;
+    body.appendChild(auto);
+    const cb = auto.firstChild;
+    const show = slider(body, "closed %", 0, 100, 1, () => st.fingers[f] === null ? Math.round(capturedCurl(f) * 100) : Math.round(st.fingers[f] * 100),
+                        v => st.fingers[f] = v / 100);
+    const sync = () => { cb.checked = st.fingers[f] === null; show(); };
+    cb.addEventListener("change", () => { commit(); st.fingers[f] = cb.checked ? null : capturedCurl(f); sync(); rebuild(); queueWrite(); });
+    shows.push(sync);
+    fingers.appendChild(d);
+  }
+  buildJoints(fingers);
+}
+// 9b (user: "add a separate option so I can adjust the empty hand model with a closed fist or palm"): Sam's empty hands
+// have two shapes - open (grip let go, body.pose_empty_*) and the fist (grip squeezed, body.pose_fist_*); the game blends
+// between them by the grip. editFist picks the one the joints edit and the view shows.
+let editFist = false;
+function J() { return model && model.kind === "hands" && editFist ? st.fist : st.joints; }
+function SP() { return model && model.kind === "hands" && editFist ? st.spreadFist : st.spread; }   // 9b: the spread edited
+function MV() { return model && model.kind === "hands" && editFist ? st.moveFist : st.move; }   // 9b: the fingers' moves edited
+// An empty hand's finger [knuckle, tip] in the shape shown: as set, else open = straight, fist = the full curl.
+function emptyBend(k, f, side, deg) {
+  const kd = f === 0 ? deg.thumb : deg.knuckle, td = f === 0 ? deg.thumb : deg.tip;
+  const set = editFist ? st.fist && st.fist[k][f] : st.joints && st.joints[k][f];
+  if (set) return [set[0] * side, set[1] * side];
+  return editFist ? [kd * side, td * side] : [0, 0];
+}
+// Each finger's knuckle and tip bend (degrees) for what the hand holds - written as body.pose_* (the game bends them so).
+function currentJointDeg(h, f) {
+  const deg = model.finger_degrees || {knuckle:55, tip:80, thumb:25, left_sign:1};
+  if (model.kind === "hands") return emptyBend(h, f, 1, deg).map(Math.round);
+  const hd = model.hands[0];
+  let u = hd ? hd.rig[h].curl[f] : 0.8;
+  if (h === model.hand && st.fingers[f] !== null && jobOf(model)) u = st.fingers[f];
+  const kd = f === 0 ? deg.thumb : deg.knuckle, td = f === 0 ? deg.thumb : deg.tip;
+  return [Math.round(u * kd), Math.round(u * td)];
+}
+function buildJoints(parent) {
+  const what = poseWhat(model);
+  if (!what || !st.joints) return;
+  for (const h of poseHandsOf(model)) {
+    const d = document.createElement("details"); d.open = true;
+    d.innerHTML = `<summary>${model.kind === "lock" || model.kind === "hands" ? (h ? "Right hand" : "Left hand") + " - joints" : model.support ? (h === model.support.hand ? "Front hand" : "Trigger hand") + " - joints" : "Joints"}</summary><div class="body"></div>`;
+    const body = d.querySelector(".body");
+    for (let f = 0; f < 4; f++) {
+      const auto = document.createElement("label"); auto.className = "auto";
+      auto.innerHTML = `<input type="checkbox"> ${FINGERS[f]}: auto (the grip bends it)`;
+      body.appendChild(auto);
+      const cb = auto.firstChild;
+      const get = j => () => J()[h][f] ? J()[h][f][j] : currentJointDeg(h, f)[j];
+      const set = j => v => { if (!J()[h][f]) J()[h][f] = currentJointDeg(h, f); J()[h][f][j] = v; };
+      const sk = slider(body, (f === 0 ? "thumb base" : "knuckle") + " °", -40, 120, 1, get(0), set(0));
+      const stp = slider(body, (f === 0 ? "thumb tip" : "fingertip") + " °", -40, 120, 1, get(1), set(1));
+      // 9b (user: "I wanna be able to spread them apart wider"): the finger turned sideways at its knuckle, away from the
+      // middle finger (minus: toward it). Its own setting - auto or not.
+      const spr = slider(body, "spread °", -30, 30, 0.5, () => SP() ? SP()[h][f] : 0, v => { if (SP()) SP()[h][f] = v; });
+      // 9b (user: "I want to be able to move the finger models freely"): the whole finger shifted (also by dragging it with
+      // "Drag fingers" on) - in its hand's own space, so the axes don't follow the view.
+      const mvs = [0,1,2].map(i => slider(body, "shift " + "xyz"[i] + " (cm)", -8, 8, 0.1, () => MV() ? MV()[h][f][i] : 0, v => { if (MV()) MV()[h][f][i] = v; }));
+      const rst = document.createElement("button"); rst.textContent = "Reset " + FINGERS[f].toLowerCase() + " shift + spread";
+      rst.addEventListener("click", () => { commit(); if (MV()) MV()[h][f] = [0,0,0]; if (SP()) SP()[h][f] = 0; sync(); rebuild(); queueWrite(); });
+      body.appendChild(rst);
+      const sync = () => { cb.checked = !J()[h][f]; sk(); stp(); spr(); mvs.forEach(s => s()); };
+      cb.addEventListener("change", () => { commit(); J()[h][f] = cb.checked ? null : currentJointDeg(h, f); sync(); rebuild(); queueWrite(); });
+      shows.push(sync);
+    }
+    parent.appendChild(d);
+  }
+}
+// The lock-on switches and each locked hand's offset sliders.
+const LOCK_SWITCHES = [["body.lock_on_poses","Lock-on hand poses (all)"],["body.lock_ledge","Ledges"],["body.lock_pipe","Pipes"],
+                       ["body.lock_ladder","Ladders"],["body.lock_guard","Holding a guard (left hand)"],["body.lock_carry","Carrying a body"]];
+function buildLockPanel(place) {
+  const names = ["x", "y", "z", "turn about x", "turn about y", "turn about z"];
+  [0,1].forEach(h => {
+    if (!model.lock[h]) return;
+    const d = document.createElement("details"); d.open = true;
+    d.innerHTML = `<summary>${h ? "Right" : "Left"} hand</summary><div class="body"></div>`;
+    const body = d.querySelector(".body");
+    for (let i = 0; i < 3; i++) shows.push(slider(body, names[i] + " cm", -20, 20, 0.1, () => st.lock[h].pos[i], v => st.lock[h].pos[i] = v));
+    for (let i = 0; i < 3; i++) shows.push(slider(body, names[3+i] + " °", -180, 180, 0.5, () => st.lock[h].ang[i], v => st.lock[h].ang[i] = v));
+    place.appendChild(d);
+  });
+}
+// A locked hand moved from the offset it was captured with to the one set now, in its own frame (tracking space).
+function lockMover(h) {
+  const L = model.lock && model.lock[h];
+  if (!L || !st.lock) return null;
+  const ax = L.axes, O = L.origin, cq = Q.norm(L.offset.q), ct = L.offset.t;
+  const o = st.lock[h], nq = Q.fromEuler(o.ang[0], o.ang[1], o.ang[2]), nt = V.mul(o.pos, 0.01);
+  const toF = p => { const d = V.sub(p, O); return [V.dot(d, ax[0]), V.dot(d, ax[1]), V.dot(d, ax[2])]; };
+  const fromF = l => V.add(O, V.add(V.add(V.mul(ax[0], l[0]), V.mul(ax[1], l[1])), V.mul(ax[2], l[2])));
+  return p => fromF(V.add(Q.rot(nq, Q.rot(Q.conj(cq), V.sub(toF(p), ct))), nt));
+}
+function refreshPanel() { shows.forEach(s => s()); document.querySelectorAll("#fingers details").forEach((d,i) => d.classList.toggle("sel", i === selFinger)); }
+function capturedCurl(f) { const h = model && model.hands[0]; return h ? h.rig[model.hand].curl[f] : 0.8; }
+
+// ---------------------------------------------------------------- scene (in the base frame: x right, y up, z back, metres)
+let itemParts = [];   // {pos:Float32Array model-space, tri:Uint32Array}
+let handData = [];    // per chunk {pos, skin, tri, slots, rig, tfp}
+let baseQ, baseT;
+function toBase(p) { return Q.rot(Q.conj(baseQ), V.sub(p, baseT)); }
+
+function prepare() {
+  baseQ = Q.norm(model.base.q); baseT = model.base.t;
+  const aq = Q.norm(model.adjust.q), at = model.adjust.t, aqi = Q.conj(aq);
+  itemParts = model.item.map(part => {
+    const n = part.pos.length / 3, pos = new Float32Array(part.pos.length);
+    for (let i = 0; i < n; i++) {   // tracking -> base frame -> the item's own frame (undo the placement it was captured with)
+      const pb = toBase([part.pos[i*3], part.pos[i*3+1], part.pos[i*3+2]]);
+      const m = Q.rot(aqi, V.sub(pb, at));
+      pos.set(m, i*3);
+    }
+    return { pos, tri:new Uint32Array(part.tri), name:part.actor };
+  });
+  handData = model.hands;
+}
+
+// The item as captured (the placement the capture was taken with).
+function capturedTransform() { return M.fromQT(Q.norm(model.adjust.q), model.adjust.t); }
+function handMode() { return model && model.kind !== "lock" && document.getElementById("moveHand").checked; }
+// "Move the hand": the item stays as captured and the hand holding it is drawn through H = captured * inverse(now).
+function handMover() {
+  if (!handMode()) return null;
+  const q = Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]), t = V.mul(st.pos, 0.01), qi = Q.conj(q);
+  return M.mul(capturedTransform(), M.fromQT(qi, V.mul(Q.rot(qi, t), -1)));
+}
+function applyM(m, p) { return [m[0]*p[0]+m[4]*p[1]+m[8]*p[2]+m[12], m[1]*p[0]+m[5]*p[1]+m[9]*p[2]+m[13], m[2]*p[0]+m[6]*p[1]+m[10]*p[2]+m[14]]; }
+function rigidInv(q, t) { const qi = Q.conj(q); return M.fromQT(qi, V.mul(Q.rot(qi, t), -1)); }
+// The rifle's front hand moved from where the capture had it (S0, in the gun's frame R against the item) to the one set
+// now, and carried with the item as it's drawn: D * R * S * inv(S0) * inv(R) * inv(captured item).
+function supMover() {
+  const sp = model && model.support;
+  if (!sp || !st.sup) return null;
+  const gq = Q.norm(sp.gun.q), s0q = Q.norm(sp.q), aq = Q.norm(model.adjust.q);
+  const S = M.fromQT(Q.fromEuler(st.sup.ang[0], st.sup.ang[1], st.sup.ang[2]), V.mul(st.sup.pos, 0.01));
+  const D = handMode() ? capturedTransform() : itemTransform();
+  return M.mul(D, M.mul(M.fromQT(gq, sp.gun.t), M.mul(S, M.mul(rigidInv(s0q, sp.t), M.mul(rigidInv(gq, sp.gun.t), rigidInv(aq, model.adjust.t))))));
+}
+function itemTransform() {
+  if (model.kind === "lock") return M.ident();   // the guard stays where he was
+  const q = Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]);
+  return M.fromQT(q, V.mul(st.pos, 0.01));
+}
+
+// 9b: hand k's finger f spread as drawn now (degrees): an empty hand's open or fist shape as picked, else what it holds.
+function spreadNow(k, f) {
+  if (model.kind === "hands") return (editFist ? st.spreadFist : st.spread) ? (editFist ? st.spreadFist : st.spread)[k][f] : 0;
+  return st.spread && poseHandsOf(model).includes(k) ? st.spread[k][f] : 0;
+}
+// 9b: hand k's finger f moved as drawn now (its still-pose space), the same way.
+function moveNow(k, f) {
+  const m = model.kind === "hands" ? (editFist ? st.moveFist : st.move) : (poseHandsOf(model).includes(k) ? st.move : null);
+  return m ? m[k][f] : [0, 0, 0];
+}
+// 9b: finger f turned sideways at its knuckle by `deg` (the mod's FingerSpread): about the axis across the finger and the
+// knuckle line - the little finger's against the middle's knuckle, the others' from the index's knuckle to the little's -
+// away from the middle (the thumb and index toward the thumb's side).
+// 9b (user: "the finger spread on the model adjustor just isn't working at all"): captures made before the knuckles were
+// saved with them (all of them so far) spread only the little finger here. Their knuckles are worked out instead: each
+// knuckle joint's turn axis is known, but not where along it the joint sits - so the point on that axis nearest the middle
+// of the finger's first section (its vertices in the same still-pose space) is taken; the palm's normal runs across the
+// knuckle line (index to little) and along the fingers (knuckle to that middle), as the game's.
+const estKn = new WeakMap();
+function estKnuckles(h, k) {
+  const rig = h && h.rig[k];
+  if (!rig) return null;
+  if (estKn.has(rig)) return estKn.get(rig);
+  let out = null;
+  const sum = [0,1,2,3].map(() => [0, 0, 0, 0]);
+  const n = h.pos.length / 3;
+  for (let i = 0; i < n; i++) {
+    let best = -1, bw = 0;
+    for (let j = 0; j < 4; j++) { const s = h.skin[i*8+j], w = h.skin[i*8+4+j]; if (s >= 0 && w > bw) bw = w, best = s; }
+    const sl = best >= 0 ? h.slots[best] : null;
+    if (!sl || sl.hand !== k || sl.finger < 0 || !sl.knuckle || sl.tip || !sl.rel0) continue;
+    const p = A.apply(sl.rel0, [h.pos[i*3], h.pos[i*3+1], h.pos[i*3+2]]), a = sum[sl.finger];
+    a[0] += p[0], a[1] += p[1], a[2] += p[2], ++a[3];
+  }
+  const kn = [], mid = [];
+  for (let f = 0; f < 4; f++) {
+    const jk = rig.joints[f*2], a = sum[f];
+    if (!jk || !a[3]) break;
+    const c = [a[0] / a[3], a[1] / a[3], a[2] / a[3]], ax = V.norm(jk.axis);
+    kn.push(V.add(jk.pivot, V.mul(ax, V.dot(V.sub(c, jk.pivot), ax)))), mid.push(c);
+  }
+  if (kn.length === 4) {
+    const across = V.sub(kn[3], kn[1]);
+    let fwd = [0, 0, 0];
+    for (let f = 1; f < 4; f++) fwd = V.add(fwd, V.norm(V.sub(mid[f], kn[f])));
+    const nrm = V.cross(fwd, across);
+    if (Math.hypot(nrm[0], nrm[1], nrm[2]) > 1e-6) out = {knuckles: kn, palm_normal: V.norm(nrm)};
+  }
+  estKn.set(rig, out);
+  return out;
+}
+function fingerSpreadA(rig, f, deg, h, k) {
+  const kd = rig.knuckles && rig.palm_normal ? rig : estKnuckles(h, k);
+  if (kd)   // about the palm's normal through his knuckle (as the game) - saved with a newer capture, else worked out
+    return A.turn(V.norm(kd.palm_normal), kd.knuckles[f], (f <= 1 ? -deg : deg) * Math.PI / 180);
+  if (f !== 3) return null;   // an older one: the little finger only, as the game does without his knuckles
+  const jk = rig.joints[f*2], jt = rig.joints[f*2+1];
+  if (!jk || !jt) return null;
+  let across, sign = 1;
+  if (f === 3) { const j2 = rig.joints[4]; if (!j2) return null; across = V.sub(jk.pivot, j2.pivot); }
+  else { const j1 = rig.joints[2], j3 = rig.joints[6]; if (!j1 || !j3) return null; across = V.sub(j3.pivot, j1.pivot); if (f <= 1) sign = -1; }
+  const ax = V.cross(V.sub(jt.pivot, jk.pivot), across), len = Math.hypot(ax[0], ax[1], ax[2]);
+  return len > 1e-6 ? A.turn(V.mul(ax, 1 / len), jk.pivot, sign * deg * Math.PI / 180) : null;
+}
+// Sam's hands posed as the mod would: palm fixed, each finger slot turned at knuckle and tip by its curl.
+function poseHands() {
+  const deg = model.finger_degrees || {knuckle:55, tip:80, thumb:25, left_sign:1};
+  const H = handMover();   // "Move the hand": the holding hand drawn round the item instead
+  const Sm = supMover(), supHand = model.support ? model.support.hand : -1;   // the rifle's front hand
+  // A finger's [knuckle, tip] bend in degrees as drawn: set here, else its curl times the full-curl bends.
+  const bendOf = (rig, k, f) => {
+    let u = rig.curl[f];
+    if (k === model.hand && st.fingers[f] !== null && jobOf(model)) u = st.fingers[f];
+    const side = k === 0 ? deg.left_sign : 1, set = st.joints && st.joints[k] && st.joints[k][f];
+    u = Math.max(0, Math.min(1, u)) * side;
+    if (model.kind === "hands") return emptyBend(k, f, side, deg);   // 9b: the open hand or the fist, as picked
+    return [set ? set[0] * side : u * (f === 0 ? deg.thumb : deg.knuckle), set ? set[1] * side : u * (f === 0 ? deg.thumb : deg.tip)];
+  };
+  const out = [];
+  const joints = [];
+  const seg = {};   // each finger section's drawn vertices summed (all the draws) - [hand, finger, 0 base / 1 tip] -> [x, y, z, count]
+  const lens = fingerLengths(), spread = num("body.pinky_spread_deg", deg.pinky_spread || 0);
+  for (const h of handData) {
+    // Each finger's length (as the mod does): a stretch along it from its knuckle, in his mesh's own space, applied first.
+    const stretch = [[null,null,null,null],[null,null,null,null]], tipPivot = [[null,null,null,null],[null,null,null,null]];
+    for (let k = 0; k < 2; k++) for (let f = 0; f < 4; f++) {
+      const L = lens[f], rig = h.rig[k];
+      if (Math.abs(L - 1) < 0.005 || !rig) continue;
+      const jk = rig.joints[f*2], jt = rig.joints[f*2+1];
+      const base = h.slots.find(s => s.hand === k && s.finger === f && s.knuckle && !s.tip && s.rel0) || h.slots.find(s => s.hand === k && s.finger === f && s.knuckle && s.rel0);
+      if (!jk || !jt || !base) continue;
+      // 9b: knuckle to tip joint across the bend axis only (each pivot is only known somewhere along its axis), as the game.
+      const kt = V.sub(jt.pivot, jk.pivot), perp = V.sub(kt, V.mul(jk.axis, V.dot(kt, jk.axis)));
+      const B = A.inv(base.rel0), pb = A.apply(B, jk.pivot), along = V.sub(A.apply(B, V.add(jk.pivot, perp)), pb);
+      if (V.len(along) < 1e-4) continue;
+      stretch[k][f] = A.stretch(V.norm(along), pb, L);
+      tipPivot[k][f] = V.add(jt.pivot, V.mul(perp, L - 1));
+    }
+    // 8p/9b: each finger turned sideways at its knuckle (the little finger's spread, and the spread set per finger), once a draw.
+    const spreadA = [0,1].map(k => [0,1,2,3].map(f => { const rig = h.rig[k]; if (!rig) return null;
+      const d = (f === 3 ? spread : 0) + spreadNow(k, f), mv = moveNow(k, f);
+      let a = Math.abs(d) > 0.01 ? fingerSpreadA(rig, f, d, h, k) : null;
+      if (Math.abs(mv[0]) + Math.abs(mv[1]) + Math.abs(mv[2]) > 1e-3) {   // 9b: then moved whole (as the game)
+        a = a ? a.slice() : [1,0,0,0, 0,1,0,0, 0,0,1,0];
+        a[3] += mv[0], a[7] += mv[1], a[11] += mv[2];
+      }
+      return a; }));
+    const regs = h.slots.map((s, i) => {
+      if (s.hand < 0 || s.finger < 0 || !s.rel0) return s.m;
+      const rig = h.rig[s.hand];
+      // The front of the rifle and a magazine: the game's own fingers till a joint is set here, then posed (as the mod does).
+      const own = rig.own_fingers || (st.joints && st.joints[s.hand] && st.joints[s.hand].some(j => j));
+      const S = stretch[s.hand][s.finger];
+      if (!rig.pinned) return s.m;
+      if (!own) { const r = S ? A.mul(A.mul(A.inv(rig.palm), s.m), S) : A.mul(A.inv(rig.palm), s.m);   // 9b: spread too, as the game
+        return A.mul(rig.palm, spreadA[s.hand][s.finger] ? A.mul(spreadA[s.hand][s.finger], r) : r); }
+      let u = rig.curl[s.finger];
+      if (s.hand === model.hand && st.fingers[s.finger] !== null && jobOf(model)) u = st.fingers[s.finger];
+      u = Math.max(0, Math.min(1, u)) * (s.hand === 0 ? deg.left_sign : 1);
+      const kDeg = s.finger === 0 ? deg.thumb : deg.knuckle, tDeg = s.finger === 0 ? deg.thumb : deg.tip;
+      let rel = S ? A.mul(s.rel0, S) : s.rel0;
+      const jt = rig.joints[s.finger*2+1], jk = rig.joints[s.finger*2];
+      // A joint set here bends to its own degrees (as the mod does); else the curl decides.
+      const set = st.joints && st.joints[s.hand] && st.joints[s.hand][s.finger], side = s.hand === 0 ? deg.left_sign : 1;
+      let kAt = set ? set[0] * side : u * kDeg, tAt = set ? set[1] * side : u * tDeg;
+      if (model.kind === "hands") [kAt, tAt] = emptyBend(s.hand, s.finger, side, deg);   // 9b: the open hand or the fist, as picked
+      if (s.tip && jt) rel = A.mul(A.turn(jt.axis, S ? tipPivot[s.hand][s.finger] : jt.pivot, jt.angle * tAt / 45), rel);
+      if (s.knuckle && jk) rel = A.mul(A.turn(jk.axis, jk.pivot, jk.angle * kAt / 45), rel);
+      if (spreadA[s.hand][s.finger]) rel = A.mul(spreadA[s.hand][s.finger], rel);   // 8p/9b: turned sideways, as the game
+      return A.mul(rig.palm, rel);
+    });
+    const n = h.pos.length / 3, pos = new Float32Array(n * 3), handOf = new Int8Array(n), fingOf = new Int8Array(n).fill(-1);
+    const movers = model.kind === "lock" ? [lockMover(0), lockMover(1)] : [null, null];
+    // 9b: a point in hand k's still-pose space (where fingers are bent, spread and moved) as drawn - for dragging a finger.
+    const still = [0,1].map(k => h.rig[k] && h.rig[k].pinned ? x => {
+      let tp = A.apply(h.track_from_palette, A.apply(h.rig[k].palm, x));
+      if (movers[k]) tp = movers[k](tp);
+      let bp = toBase(tp);
+      if (H && k === model.hand) bp = applyM(H, bp);
+      else if (Sm && k === supHand) bp = applyM(Sm, bp);
+      if (st.handD) { const D = st.handD[k]; bp = V.add(Q.rot(D.q, bp), D.t); }
+      return bp;
+    } : null);
+    for (let i = 0; i < n; i++) {
+      const v = [h.pos[i*3], h.pos[i*3+1], h.pos[i*3+2]];
+      let p = [0,0,0], best = -1, bw = 0;
+      for (let k = 0; k < 4; k++) {
+        const s = h.skin[i*8+k], w = h.skin[i*8+4+k];
+        if (s < 0 || w <= 0) continue;
+        p = V.add(p, V.mul(A.apply(regs[s], v), w));
+        if (w > bw) bw = w, best = s;
+      }
+      handOf[i] = best >= 0 ? h.slots[best].hand : -1;
+      // 9b: a "tip" slot that didn't turn with its knuckle isn't the finger's (an older capture's stray piece): not drawn, as the game.
+      if (best >= 0 && h.slots[best].tip && !h.slots[best].knuckle && h.slots[best].finger >= 0) handOf[i] = -2;
+      if (handOf[i] >= 0 && h.slots[best].finger >= 0 && (h.slots[best].knuckle || h.slots[best].tip)) fingOf[i] = h.slots[best].finger;
+      let tp = A.apply(h.track_from_palette, p);
+      if (handOf[i] >= 0 && movers[handOf[i]]) tp = movers[handOf[i]](tp);
+      let bp = toBase(tp);
+      if (H && handOf[i] === model.hand) bp = applyM(H, bp);
+      else if (Sm && handOf[i] === supHand) bp = applyM(Sm, bp);
+      if (st.handD && handOf[i] >= 0) { const D = st.handD[handOf[i]]; bp = V.add(Q.rot(D.q, bp), D.t); }   // 9b: an empty hand moved here
+      pos.set(bp, i*3);
+      const bs = best >= 0 ? h.slots[best] : null;
+      if (bs && bs.hand >= 0 && bs.finger >= 0 && (bs.knuckle || bs.tip) && handOf[i] !== -2) {
+        const key = bs.hand * 8 + bs.finger * 2 + (bs.tip ? 1 : 0), a = seg[key] || (seg[key] = [0, 0, 0, 0]);
+        a[0] += bp[0], a[1] += bp[1], a[2] += bp[2], ++a[3];
+      }
+    }
+    out.push({pos, tri:h.tri, handOf, fingOf, still});
+    // Joint markers: each joint's pivot as the palm holds it (palette -> tracking -> base); a fingertip's joint goes round
+    // with its knuckle's bend, so the dots sit on the finger as it's drawn.
+    if (h === handData[handData.length - 1]) for (let k = 0; k < 2; k++) {   // (after the last draw: every section summed)
+      const hh = handData.find(d => d.rig[k] && d.rig[k].pinned);   // (the draw that has this hand's rig)
+      if (!hh) continue;
+      const rig = hh.rig[k];
+      for (let f = 0; f < 4; f++) for (let j = 0; j < 2; j++) {
+        const jt = rig.joints[f*2+j], jk = rig.joints[f*2];
+        if (!jt) continue;
+        let piv = jt.pivot;
+        if (j === 1 && jk) piv = A.apply(A.turn(jk.axis, jk.pivot, jk.angle * bendOf(rig, k, f)[0] / 45), piv);
+        // On the drawn finger: the middle of that section's vertices (the probed pivot only when it has none).
+        const sv = seg[k * 8 + f * 2 + j];
+        let jp;
+        if (sv && sv[3]) jp = [sv[0] / sv[3], sv[1] / sv[3], sv[2] / sv[3]];
+        else {
+          jp = toBase(A.apply(hh.track_from_palette, A.apply(rig.palm, piv)));
+          if (H && k === model.hand) jp = applyM(H, jp);
+          else if (Sm && k === supHand) jp = applyM(Sm, jp);
+        }
+        joints.push({hand:k, finger:f, joint:j, p:jp});
+      }
+    }
+  }
+  return {meshes: out, joints};
+}
+
+// ---------------------------------------------------------------- WebGL
+const canvas = document.getElementById("gl");
+const gl = canvas.getContext("webgl2", {antialias:true});
+const VS = `#version 300 es
+in vec3 aPos; in vec3 aNrm; uniform mat4 uMVP, uModel; out vec3 vN;
+void main(){ vN = mat3(uModel) * aNrm; gl_Position = uMVP * vec4(aPos,1.0); gl_PointSize = 13.0; }`;
+const FS = `#version 300 es
+precision mediump float; in vec3 vN; uniform vec4 uColor; uniform float uFlat; out vec4 o;
+void main(){ vec3 n = normalize(vN); float l = max(dot(n, normalize(vec3(0.4,0.8,0.6))),0.0)*0.7 + max(dot(n,normalize(vec3(-0.6,-0.2,-0.5))),0.0)*0.2 + 0.25;
+  o = vec4(mix(uColor.rgb*l, uColor.rgb, uFlat), uColor.a); }`;
+function shader(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; }
+const prog = gl.createProgram();
+gl.attachShader(prog, shader(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+const loc = { pos:gl.getAttribLocation(prog,"aPos"), nrm:gl.getAttribLocation(prog,"aNrm"), mvp:gl.getUniformLocation(prog,"uMVP"),
+              model:gl.getUniformLocation(prog,"uModel"), color:gl.getUniformLocation(prog,"uColor"), flat:gl.getUniformLocation(prog,"uFlat") };
+
+// A triangle mesh as flat-shaded triangles (each its own normal: the game's models are low-poly).
+function meshBuffers(pos, tri, filter) {
+  const out = [], nrm = [];
+  for (let t = 0; t + 2 < tri.length; t += 3) {
+    const a = tri[t], b = tri[t+1], c = tri[t+2];
+    if (filter && !filter(a)) continue;
+    const pa = [pos[a*3],pos[a*3+1],pos[a*3+2]], pb = [pos[b*3],pos[b*3+1],pos[b*3+2]], pc = [pos[c*3],pos[c*3+1],pos[c*3+2]];
+    const n = V.norm(V.cross(V.sub(pb,pa), V.sub(pc,pa)));
+    out.push(...pa, ...pb, ...pc); nrm.push(...n, ...n, ...n);
+  }
+  return upload(out, nrm, gl.TRIANGLES);
+}
+function upload(pos, nrm, mode) {
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const b1 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b1); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(loc.pos); gl.vertexAttribPointer(loc.pos, 3, gl.FLOAT, false, 0, 0);
+  const b2 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b2); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(nrm), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(loc.nrm); gl.vertexAttribPointer(loc.nrm, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+  return {vao, count: pos.length / 3, mode, bufs:[b1,b2]};
+}
+function free(m) { if (m) { gl.deleteVertexArray(m.vao); m.bufs.forEach(b => gl.deleteBuffer(b)); } }
+
+let itemMeshes = [], handMeshes = [], otherMeshes = [], jointPts = [], jointMesh = null, axesMesh = null, lastPosed = null;
+function rebuildItem() {
+  itemMeshes.forEach(free);
+  itemMeshes = itemParts.map(p => meshBuffers(p.pos, p.tri));
+}
+function rebuild() {
+  if (!model) return;
+  handMeshes.forEach(free); otherMeshes.forEach(free); free(jointMesh);
+  const posed = poseHands();
+  lastPosed = posed;   // (for clicking on a hand)
+  handMeshes = posed.meshes.map(m => meshBuffers(m.pos, m.tri, i => m.handOf[i] === model.hand));
+  otherMeshes = posed.meshes.map(m => meshBuffers(m.pos, m.tri, i => m.handOf[i] !== model.hand && m.handOf[i] !== -2));
+  jointPts = posed.joints.filter(j => j.hand === model.hand || model.kind === "lock" || model.kind === "hands" || (model.support && j.hand === model.support.hand));
+  const jp = [], jn = [];
+  jointPts.forEach(j => { jp.push(...j.p); jn.push(0,0,1); });
+  jointMesh = upload(jp, jn, gl.POINTS);
+  refreshPanel();
+}
+function buildAxes() {
+  const p = [], n = [];
+  const L = 0.06;
+  [[1,0,0],[0,1,0],[0,0,1]].forEach(a => { p.push(0,0,0, a[0]*L,a[1]*L,a[2]*L); n.push(...a, ...a); });
+  axesMesh = upload(p, n, gl.LINES);
+}
+
+// ---------------------------------------------------------------- camera
+const cam = { yaw: -0.6, pitch: 0.25, dist: 0.6, target:[0,0,-0.05] };
+const views = { right:[Math.PI/2,0], left:[-Math.PI/2,0], top:[0,Math.PI/2-0.001], front:[0,0], back:[Math.PI,0], under:[0,-Math.PI/2+0.001] };
+function eye() {
+  const cp = Math.cos(cam.pitch);
+  // front view looks from -z (in front of the hand) back toward the player: the item's forward is -z
+  return V.add(cam.target, V.mul([Math.sin(cam.yaw)*cp, Math.sin(cam.pitch), -Math.cos(cam.yaw)*cp], cam.dist));
+}
+function viewProj() {
+  const asp = canvas.width / canvas.height;
+  return M.mul(M.persp(0.8, asp, 0.01, 20), M.lookAt(eye(), cam.target, [0,1,0]));
+}
+function centreOnItem() {
+  let s = [0,0,0], n = 0;
+  const mt = handMode() ? capturedTransform() : itemTransform();
+  itemParts.forEach(p => { for (let i = 0; i < p.pos.length; i += 3) { s = V.add(s, [p.pos[i],p.pos[i+1],p.pos[i+2]]); n++; } });
+  if (n) { const c = V.mul(s, 1/n); cam.target = [mt[0]*c[0]+mt[4]*c[1]+mt[8]*c[2]+mt[12], mt[1]*c[0]+mt[5]*c[1]+mt[9]*c[2]+mt[13], mt[2]*c[0]+mt[6]*c[1]+mt[10]*c[2]+mt[14]]; }
+}
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, w = canvas.clientWidth * dpr | 0, h = canvas.clientHeight * dpr | 0;
+  if (canvas.width !== w || canvas.height !== h) canvas.width = w, canvas.height = h;
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.086, 0.094, 0.114, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  if (!model) return;
+  gl.useProgram(prog); gl.enable(gl.DEPTH_TEST);
+  const vp = viewProj(), I = M.ident(), mt = handMode() ? capturedTransform() : itemTransform();
+  const drawM = (m, model, color, flat) => {
+    gl.uniformMatrix4fv(loc.mvp, false, M.mul(vp, model)); gl.uniformMatrix4fv(loc.model, false, model);
+    gl.uniform4fv(loc.color, color); gl.uniform1f(loc.flat, flat || 0);
+    gl.bindVertexArray(m.vao); gl.drawArrays(m.mode, 0, m.count);
+  };
+  if (document.getElementById("showItem").checked) itemMeshes.forEach(m => drawM(m, mt, [0.55,0.57,0.6,1]));
+  const see = document.getElementById("seeThrough").checked;
+  if (see) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false); }
+  const skin = [0.78,0.58,0.47, see ? 0.4 : 1];
+  handMeshes.forEach(m => drawM(m, I, skin));
+  if (document.getElementById("showOther").checked) otherMeshes.forEach(m => drawM(m, I, [0.62,0.47,0.4, see ? 0.25 : 1]));
+  gl.disable(gl.BLEND); gl.depthMask(true);
+  gl.disable(gl.DEPTH_TEST);
+  if (document.getElementById("showJoints").checked && jointMesh && jointMesh.count) {
+    // one draw per point for its colour (the picked finger yellow)
+    gl.bindVertexArray(jointMesh.vao);
+    gl.uniformMatrix4fv(loc.mvp, false, vp); gl.uniformMatrix4fv(loc.model, false, I); gl.uniform1f(loc.flat, 1);
+    jointPts.forEach((j, i) => { const me = j.hand * 8 + j.finger * 2 + j.joint === selJoint;
+      gl.uniform4fv(loc.color, me ? [1,0.45,0.1,1] : j.finger === selFinger ? [1,0.85,0.1,1] : [0.92,0.93,0.97,1]); gl.drawArrays(gl.POINTS, i, 1); });
+  }
+}
+// axes lines coloured per axis: draw again per segment
+const _draw = draw;
+function frame() { _draw(); drawAxesColours(); requestAnimationFrame(frame); }
+function drawAxesColours() {
+  if (!model || !axesMesh || !document.getElementById("showAxes").checked) return;
+  const vp = viewProj(), mt = itemTransform();
+  gl.useProgram(prog); gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(axesMesh.vao);
+  gl.uniformMatrix4fv(loc.mvp, false, M.mul(vp, mt)); gl.uniformMatrix4fv(loc.model, false, mt); gl.uniform1f(loc.flat, 1);
+  [[0.95,0.3,0.3,1],[0.3,0.85,0.4,1],[0.35,0.55,1,1]].forEach((c, i) => { gl.uniform4fv(loc.color, c); gl.drawArrays(gl.LINES, i*2, 2); });
+}
+
+// ---------------------------------------------------------------- mouse
+// 9b (user: "holding ctrl to freely drag and rotate models on an axis isn't working. Make it so whatever model I click on I
+// can freely drag and rotate it"): a click finds the model under the mouse - the item, the hand holding it, the rifle's
+// front hand, or (climbing, holding a guard) either locked hand - and dragging moves that one in the view's plane;
+// right-drag (or Shift+drag) on it turns it about itself. (Ctrl+drag only ever moved the item and its hand: on a ledge,
+// pipe or ladder, or for the front hand, it changed nothing.) Drags on empty space still turn and pan the view.
+function rayAt(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = ((e.clientX - r.left) / r.width) * 2 - 1, y = 1 - ((e.clientY - r.top) / r.height) * 2;
+  const vm = M.lookAt(eye(), cam.target, [0,1,0]);
+  const right = [vm[0], vm[4], vm[8]], up = [vm[1], vm[5], vm[9]], fwd = [-vm[2], -vm[6], -vm[10]];
+  const t = Math.tan(0.4), asp = canvas.width / canvas.height;   // (fovy 0.8, as viewProj)
+  return { o: eye(), d: V.norm(V.add(fwd, V.add(V.mul(right, x * t * asp), V.mul(up, y * t)))) };
+}
+function hitTri(o, d, a, b, c) {   // Moller-Trumbore: distance along the ray, or Infinity
+  const e1 = V.sub(b, a), e2 = V.sub(c, a), p = V.cross(d, e2), det = V.dot(e1, p);
+  if (Math.abs(det) < 1e-12) return Infinity;
+  const inv = 1 / det, s = V.sub(o, a), u = V.dot(s, p) * inv;
+  if (u < 0 || u > 1) return Infinity;
+  const q = V.cross(s, e1), v = V.dot(d, q) * inv;
+  if (v < 0 || u + v > 1) return Infinity;
+  const t = V.dot(e2, q) * inv;
+  return t > 0 ? t : Infinity;
+}
+// What a hand index is, as something that can be moved here (null: not editable in this model).
+function handTarget(h) {
+  if (model.kind === "hands") return "ehand" + h;   // 9b: an empty hand: its place on its controller
+  if (model.kind === "lock") return model.lock && model.lock[h] ? "lock" + h : null;
+  if (h === model.hand) return "hand";
+  if (model.support && h === model.support.hand) return "support";
+  return null;
+}
+// 9b: the middle of hand h as drawn (what it turns about).
+function handCentre(h) {
+  let s = [0,0,0], n = 0;
+  if (lastPosed) for (const m of lastPosed.meshes)
+    for (let i = 0; i < m.handOf.length; i++) if (m.handOf[i] === h) s = V.add(s, [m.pos[i*3], m.pos[i*3+1], m.pos[i*3+2]]), n++;
+  return n ? V.mul(s, 1 / n) : [0,0,0];
+}
+let pickedStill = null;   // 9b: the picked finger's hand: its still-pose space as drawn
+function pickModel(e) {
+  const { o, d } = rayAt(e);
+  let best = Infinity, what = null;
+  // 9b (user: "move the finger models freely"): with "Drag fingers" on (or Alt held) a finger is picked on its own.
+  const fingers = (document.getElementById("dragFingers").checked || e.altKey) && poseWhat(model) && MV();
+  pickedStill = null;
+  if (model.kind !== "lock" && document.getElementById("showItem").checked) {
+    const mt = handMode() ? capturedTransform() : itemTransform();
+    for (const p of itemParts) {
+      const P = i => applyM(mt, [p.pos[i*3], p.pos[i*3+1], p.pos[i*3+2]]);
+      for (let t = 0; t + 2 < p.tri.length; t += 3) {
+        const dist = hitTri(o, d, P(p.tri[t]), P(p.tri[t+1]), P(p.tri[t+2]));
+        if (dist < best) best = dist, what = "item";
+      }
+    }
+  }
+  const other = document.getElementById("showOther").checked;
+  if (lastPosed) for (const m of lastPosed.meshes) {
+    const P = i => [m.pos[i*3], m.pos[i*3+1], m.pos[i*3+2]];
+    for (let t = 0; t + 2 < m.tri.length; t += 3) {
+      const h = m.handOf[m.tri[t]];
+      if (h < 0 || (!other && h !== model.hand)) continue;
+      const fg = fingers && poseHandsOf(model).includes(h) && m.still[h] ? m.fingOf[m.tri[t]] : -1;
+      const tg = fg >= 0 ? "fing" + h + fg : handTarget(h);
+      if (!tg) continue;
+      const dist = hitTri(o, d, P(m.tri[t]), P(m.tri[t+1]), P(m.tri[t+2]));
+      if (dist < best) best = dist, what = tg, pickedStill = fg >= 0 ? m.still[h] : null;
+    }
+  }
+  return what;
+}
+// "Move the hand" on for the holding hand, off for the item: the one clicked is the one that moves on screen.
+function setHandMode(on) {
+  const el = document.getElementById("moveHand");
+  if (el.checked === on) return;
+  el.checked = on;
+  try { localStorage.setItem("he.moveHand", on ? "1" : "0"); } catch (e) {}
+  rebuildItem(); rebuild();
+}
+const TARGET_NAMES = { item:"the item", hand:"the hand holding it", support:"the front hand", lock0:"the left hand", lock1:"the right hand", ehand0:"the left hand", ehand1:"the right hand" };
+// The drag on a picked model: moved in the view's plane, or (turn) turned about the view's up and right axes.
+function dragModel(target, dx, dy, turn) {
+  const vm = M.lookAt(eye(), cam.target, [0,1,0]);
+  const right = [vm[0], vm[4], vm[8]], up = [vm[1], vm[5], vm[9]];
+  const k = cam.dist * 0.0016;   // metres per pixel at the target
+  const w = V.add(V.mul(right, dx * k), V.mul(up, -dy * k));   // the move, in the view's (base) frame
+  const dq = Q.mul(Q.axis(up, dx * 0.4), Q.axis(right, dy * 0.4));   // the turn, in the same frame
+  if (target.startsWith("fing")) {   // 9b: one finger - moved whole, or (turn) spread sideways by the left-right drag
+    const h = +target[4], f = +target[5];
+    if (turn) { if (SP()) SP()[h][f] = Math.max(-30, Math.min(30, SP()[h][f] + dx * 0.25)); return; }
+    const fn = drag && drag.still, mv = MV();
+    if (!fn || !mv) return;
+    // The view's move taken into the hand's still-pose space: solve J d = w, J's columns its axes as drawn.
+    const p0 = fn([0,0,0]), a = V.sub(fn([1,0,0]), p0), b = V.sub(fn([0,1,0]), p0), c = V.sub(fn([0,0,1]), p0);
+    const bc = V.cross(b, c), det = V.dot(a, bc);
+    if (Math.abs(det) < 1e-12) return;
+    const d = [V.dot(w, bc) / det, V.dot(w, V.cross(c, a)) / det, V.dot(w, V.cross(a, b)) / det];
+    mv[h][f] = mv[h][f].map((v, i) => Math.max(-8, Math.min(8, v + d[i])));
+    return;
+  }
+  if (target === "item" || target === "hand") {
+    const q = Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]);
+    if (target === "item") {   // (Move the hand off: the item is drawn by st)
+      if (turn) st.ang = Q.toEuler(Q.mul(dq, q));
+      else st.pos = V.add(st.pos, V.mul(w, 100)).map(v => Math.max(-30, Math.min(30, v)));
+      return;
+    }
+    // The hand round the item as captured: the item's setting is the inverse of the hand's move.
+    const q0 = Q.norm(model.adjust.q), t0 = model.adjust.t, q0i = Q.conj(q0);
+    if (turn) {
+      const dqi = Q.conj(dq), Hm = handMover(), c = [Hm[12], Hm[13], Hm[14]];
+      const qX = Q.mul(Q.mul(q0i, dqi), q0), tX = Q.rot(q0i, V.sub(V.add(c, Q.rot(dqi, V.sub(t0, c))), t0));
+      st.ang = Q.toEuler(Q.mul(q, qX));
+      st.pos = V.add(st.pos, V.mul(Q.rot(q, tX), 100));
+    } else {
+      st.pos = V.add(st.pos, V.mul(Q.rot(q, Q.rot(q0i, w)), -100));
+    }
+    st.pos = st.pos.map(v => Math.max(-30, Math.min(30, v)));
+    return;
+  }
+  if (target === "support" && st.sup) {   // set in the gun's frame, carried with the item as it's drawn
+    const DR = handMode() ? Q.norm(model.adjust.q) : Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]);
+    const R = Q.mul(DR, Q.norm(model.support.gun.q)), Ri = Q.conj(R);
+    if (turn) {
+      const sq = Q.fromEuler(st.sup.ang[0], st.sup.ang[1], st.sup.ang[2]);
+      st.sup.ang = Q.toEuler(Q.mul(Q.mul(Q.mul(Ri, dq), R), sq));
+    } else {
+      st.sup.pos = V.add(st.sup.pos, V.mul(Q.rot(Ri, w), 100)).map(v => Math.max(-40, Math.min(40, v)));
+    }
+    return;
+  }
+  if (target.startsWith("ehand") && st.handD) {   // 9b: an empty hand, moved or turned about its middle (saved as its offset)
+    const h = +target.slice(5), D = st.handD[h];
+    if (turn) {
+      const c = drag && drag.centre ? drag.centre : V.add(Q.rot(D.q, [0,0,0]), D.t);
+      D.q = Q.norm(Q.mul(dq, D.q)), D.t = V.add(Q.rot(dq, V.sub(D.t, c)), c);
+    } else {
+      D.t = V.add(D.t, w);
+    }
+    return;
+  }
+  if ((target === "lock0" || target === "lock1") && st.lock) {   // set in the grab's own frame (tracking space)
+    const h = target === "lock1" ? 1 : 0, L = model.lock[h], o = st.lock[h];
+    if (!L || !o) return;
+    const bq = baseQ, ax = L.axes, toF = v => [V.dot(v, ax[0]), V.dot(v, ax[1]), V.dot(v, ax[2])];
+    if (turn) {
+      const dt = Q.mul(Q.mul(bq, dq), Q.conj(bq)), vf = toF([dt[0], dt[1], dt[2]]);
+      const nq = Q.fromEuler(o.ang[0], o.ang[1], o.ang[2]);
+      o.ang = Q.toEuler(Q.mul(Q.norm([vf[0], vf[1], vf[2], dt[3]]), nq));
+    } else {
+      o.pos = V.add(o.pos, V.mul(toF(Q.rot(bq, w)), 100)).map(v => Math.max(-20, Math.min(20, v)));
+    }
+  }
+}
+
+let drag = null;
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("mousedown", e => {
+  if (!model) return;
+  if (e.button === 0 && !e.ctrlKey && document.getElementById("showJoints").checked) {   // a joint picked?
+    const vp = viewProj(), r = canvas.getBoundingClientRect();
+    let best = -1, bd = 12;
+    jointPts.forEach((j, i) => {
+      const p = j.p, c = [vp[0]*p[0]+vp[4]*p[1]+vp[8]*p[2]+vp[12], vp[1]*p[0]+vp[5]*p[1]+vp[9]*p[2]+vp[13], 0, vp[3]*p[0]+vp[7]*p[1]+vp[11]*p[2]+vp[15]];
+      const sx = (c[0]/c[3]*0.5+0.5)*r.width, sy = (0.5-c[1]/c[3]*0.5)*r.height;
+      const d = Math.hypot(sx - (e.clientX - r.left), sy - (e.clientY - r.top));
+      if (d < bd) bd = d, best = i;
+    });
+    if (best >= 0) {   // picked: its finger shown in the panel, and dragging bends that joint (down curls it, up straightens it)
+      const jp = jointPts[best];
+      selFinger = jp.finger, selJoint = jp.hand * 8 + jp.finger * 2 + jp.joint;
+      refreshPanel();
+      const el = document.getElementById("finger" + selFinger);
+      if (el) el.scrollIntoView({block:"nearest", behavior:"smooth"});
+      if (poseWhat(model) && st.joints) { drag = { x:e.clientX, y:e.clientY, bend:jp, started:false }; canvas.style.cursor = "ns-resize"; }
+      return;
+    }
+  }
+  if (e.button === 0 || e.button === 2) {   // 9b: a model under the mouse is the one dragged
+    const target = pickModel(e);
+    if (target) {
+      if (target === "item") setHandMode(false);
+      else if (target === "hand") setHandMode(true);
+      drag = { x:e.clientX, y:e.clientY, target, turn: e.button === 2 || e.shiftKey, started:false, centre: target.startsWith("ehand") ? handCentre(+target.slice(5)) : null, still: pickedStill };
+      canvas.style.cursor = drag.turn ? "alias" : "move";
+      status(target.startsWith("fing") ? (drag.turn ? "Spreading " : "Moving ") + (+target[4] ? "the right " : "the left ") + FINGERS[+target[5]].toLowerCase() + " - let go to keep it." : (drag.turn ? "Turning " : "Moving ") + TARGET_NAMES[target] + " - let go to keep it.", "");
+      return;
+    }
+  }
+  drag = { x:e.clientX, y:e.clientY, button:e.button, ctrl:e.ctrlKey, shift:e.shiftKey, started:false };
+  canvas.style.cursor = "grabbing";
+});
+window.addEventListener("mouseup", () => { if (drag && drag.target && drag.started) refreshPanel(); drag = null; canvas.style.cursor = "grab"; });   // (9b: the sliders show a drag's result)
+window.addEventListener("mousemove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.bend) {   // a joint dot dragged: 2 pixels a degree
+    const b = drag.bend;
+    if (!drag.started) { commit(); drag.started = true; }
+    if (!J()[b.hand][b.finger]) J()[b.hand][b.finger] = currentJointDeg(b.hand, b.finger);
+    const v = J()[b.hand][b.finger];
+    v[b.joint] = Math.max(-40, Math.min(120, v[b.joint] + dy * 0.5));
+    rebuild(); queueWrite();
+    return;
+  }
+  if (drag.target) {   // 9b: the model clicked
+    if (!drag.started) { commit(); drag.started = true; }
+    dragModel(drag.target, dx, dy, drag.turn);
+    rebuild(); queueWrite();
+    return;
+  }
+  if (drag.ctrl) {   // move / turn the item in the view's plane
+    if (!drag.started) { commit(); drag.started = true; }
+    const vm = M.lookAt(eye(), cam.target, [0,1,0]);
+    const right = [vm[0], vm[4], vm[8]], up = [vm[1], vm[5], vm[9]];
+    const q = Q.fromEuler(st.ang[0], st.ang[1], st.ang[2]);
+    if (handMode()) {   // the hand moves (or turns about its grip) round the item as captured: the item's setting is the inverse
+      const q0 = Q.norm(model.adjust.q), t0 = model.adjust.t, q0i = Q.conj(q0);
+      if (drag.shift) {
+        const dq = Q.mul(Q.axis(up, dx * 0.4), Q.axis(right, dy * 0.4)), dqi = Q.conj(dq);
+        const Hm = handMover(), c = [Hm[12], Hm[13], Hm[14]];
+        const qX = Q.mul(Q.mul(q0i, dqi), q0), tX = Q.rot(q0i, V.sub(V.add(c, Q.rot(dqi, V.sub(t0, c))), t0));
+        st.ang = Q.toEuler(Q.mul(q, qX));
+        st.pos = V.add(st.pos, V.mul(Q.rot(q, tX), 100));
+      } else {
+        const k = cam.dist * 0.0016;   // metres per pixel at the target
+        const w = V.add(V.mul(right, dx * k), V.mul(up, -dy * k));
+        st.pos = V.add(st.pos, V.mul(Q.rot(q, Q.rot(q0i, w)), -100));
+      }
+      st.pos = st.pos.map(v => Math.max(-30, Math.min(30, v)));
+    } else if (drag.shift) {   // turn about the view's up and right axes, through the item
+      const dq = Q.mul(Q.axis(up, dx * 0.4), Q.axis(right, dy * 0.4));
+      st.ang = Q.toEuler(Q.mul(dq, q));
+    } else {
+      const k = cam.dist * 0.0016 * 100;   // cm per pixel at the target
+      st.pos = V.add(st.pos, V.add(V.mul(right, dx * k), V.mul(up, -dy * k)));
+      st.pos = st.pos.map(v => Math.max(-30, Math.min(30, v)));
+    }
+    rebuild(); queueWrite();
+  } else if (drag.button === 2 || drag.button === 1) {
+    const vm = M.lookAt(eye(), cam.target, [0,1,0]);
+    const right = [vm[0], vm[4], vm[8]], up = [vm[1], vm[5], vm[9]], k = cam.dist * 0.0016;
+    cam.target = V.add(cam.target, V.add(V.mul(right, -dx * k), V.mul(up, dy * k)));
+  } else {
+    cam.yaw += dx * 0.008; cam.pitch = Math.max(-1.55, Math.min(1.55, cam.pitch + dy * 0.008));
+  }
+});
+canvas.addEventListener("wheel", e => { e.preventDefault(); cam.dist = Math.max(0.08, Math.min(5, cam.dist * Math.exp(e.deltaY * 0.0012))); }, {passive:false});
+document.querySelectorAll("[data-view]").forEach(b => b.addEventListener("click", () => { const v = views[b.dataset.view]; cam.yaw = v[0]; cam.pitch = v[1]; }));
+["seeThrough","showItem","showOther","showAxes","showJoints","moveHand"].forEach(id => {
+  const el = document.getElementById(id);
+  try { const v = localStorage.getItem("he." + id); if (v !== null) el.checked = v === "1"; } catch (e) {}
+  el.addEventListener("change", () => { try { localStorage.setItem("he." + id, el.checked ? "1" : "0"); } catch (e) {} });
+});
+
+// ---------------------------------------------------------------- buttons
+document.getElementById("undo").onclick = () => { if (!history.length) return; future.push(clone(st)); st = history.pop(); rebuild(); queueWrite(); };
+document.getElementById("redo").onclick = () => { if (!future.length) return; history.push(clone(st)); st = future.pop(); rebuild(); queueWrite(); };
+document.getElementById("resetPlace").onclick = () => { if (!model) return; commit();
+  if (model.kind === "lock") { st.lock.forEach(o => { o.pos = [0,0,0]; o.ang = [0,0,0]; }); rebuild(); queueWrite(); return; }
+  st.pos = [0,0,model.kind === "throwable" ? -4 : 0]; st.ang = [0,0,0]; rebuild(); queueWrite(); };
+document.getElementById("moveHand").addEventListener("change", () => { if (model) { rebuild(); centreOnItem(); } });
+document.getElementById("autoAll").onclick = () => { if (!model) return; commit(); st.fingers = [null,null,null,null];
+  if (J() === st.fist) st.fist = [[null,null,null,null],[null,null,null,null]]; else st.joints = [[null,null,null,null],[null,null,null,null]];   // 9b: the shape picked
+  rebuild(); queueWrite(); };
+// 8m (user: "give me an option to duplicate the position of one of the hands onto the other and save it"): one hand's
+// finger bends - and on a lock-on capture its place - onto the other hand, mirrored left-right, saved straight away. The
+// bends are written for what the source hand holds (the other hand holding the same thing).
+function copyHand(from) {
+  if (!model) return;
+  const to = 1 - from, what = whatFor(model, from), names = ["left", "right"];
+  if (!what) { status("This capture has no hand poses to copy.", "warn"); return; }
+  commit();
+  const hands = poseHandsOf(model);
+  const joints = [0,1,2,3].map(f => {
+    if (hands.includes(from)) return st.joints[from][f] ? st.joints[from][f].slice() : null;
+    const kv = num(poseKey(what, from, f, 0), -999), tv = num(poseKey(what, from, f, 1), -999);
+    return kv > -900 || tv > -900 ? [kv > -900 ? kv : 0, tv > -900 ? tv : 0] : null;
+  });
+  if (hands.includes(to) && whatFor(model, to) === what) st.joints[to] = joints.map(j => j && j.slice());
+  for (let f = 0; f < 4; f++) for (let j = 0; j < 2; j++) pending[poseKey(what, to, f, j)] = joints[f] ? joints[f][j].toFixed(1) : "-999";
+  {   // 9b: the spread too (degrees away from the middle finger: the same on either hand)
+    const sp = [0,1,2,3].map(f => hands.includes(from) && st.spread ? st.spread[from][f] : num(poseKey(what, from, f, 2), 0));
+    if (hands.includes(to) && whatFor(model, to) === what && st.spread) st.spread[to] = sp.slice();
+    for (let f = 0; f < 4; f++) pending[poseKey(what, to, f, 2)] = sp[f].toFixed(1);
+    if (model.kind === "hands" && st.fist && st.spreadFist) {   // and an empty hand's fist
+      st.fist[to] = st.fist[from].map(j => j && j.slice()), st.spreadFist[to] = st.spreadFist[from].slice();
+      for (let f = 0; f < 4; f++) { for (let j = 0; j < 2; j++) pending[poseKey("fist", to, f, j)] = st.fist[to][f] ? st.fist[to][f][j].toFixed(1) : "-999"; pending[poseKey("fist", to, f, 2)] = st.spreadFist[to][f].toFixed(1); }
+    }
+  }
+  if (model.kind === "lock" && st.lock) {   // his hand's frame (fingers, thumb, across): a mirror flips "across"
+    const o = st.lock[from], q = Q.fromEuler(o.ang[0], o.ang[1], o.ang[2]), mq = Q.norm([-q[0], -q[1], q[2], q[3]]);
+    st.lock[to] = { pos:[o.pos[0], o.pos[1], -o.pos[2]], ang:Q.toEuler(mq) };
+    const p = model.keys + (to ? "r_" : "l_");
+    ["x","y","z"].forEach((n, i) => pending[p+n] = st.lock[to].pos[i].toFixed(3));
+    ["qx","qy","qz","qw"].forEach((n, i) => pending[p+n] = mq[i].toFixed(5));
+  }
+  rebuild(); queueWrite();
+  status(`Copied the ${names[from]} hand onto the ${names[to]} hand (mirrored) - saving.`, "ok");
+}
+document.getElementById("copyLR").onclick = () => copyHand(0);
+document.getElementById("copyRL").onclick = () => copyHand(1);
+document.getElementById("reload").onclick = () => loadModel(document.getElementById("model").value, true);
+document.getElementById("model").onchange = e => loadModel(e.target.value, true);
+// Beeps on the PC's sound output (the headset's, when it plays the game's sound): short ones counting down, a long one at the capture.
+let audio = null;
+function beep(ms, hz) {
+  try {
+    audio = audio || new AudioContext();
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.frequency.value = hz; g.gain.value = 0.15; o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + ms / 1000);
+  } catch (e) {}
+}
+let counting = false;
+document.getElementById("capture").onclick = async () => {
+  if (counting) return;
+  const btn = document.getElementById("capture");
+  let wait = +document.getElementById("captureDelay").value || 0;
+  counting = true; btn.disabled = true;
+  try { audio = audio || new AudioContext(); audio.resume(); } catch (e) {}
+  try {
+    for (; wait > 0; wait--) {
+      status("Capturing in " + wait + " s - put the headset on and hold the item (or grip the ledge, pipe, ladder or guard) until the long beep");
+      beep(90, 880);
+      await new Promise(r => setTimeout(r, 1000));
+    }
+    await captureNow();
+  } finally { counting = false; btn.disabled = false; }
+};
+async function captureNow() {
+  const before = await lastCapture();
+  status("Capturing... (keep holding the item in the game)");
+  try { await api("/api/capture", ""); } catch (e) { return status("Couldn't ask the game: " + e.message, "warn"); }
+  for (let i = 0; i < 40; i++) {
+    await new Promise(r => setTimeout(r, 250));
+    const now = await lastCapture();
+    if (now.time !== before.time) {
+      const ok = now.text.startsWith("Captured");
+      status(now.text, ok ? "ok" : "warn"); beep(ok ? 450 : 150, ok ? 1320 : 330);
+      if (ok) await refreshList(now.text.replace(/^Captured: /, "").split(", ")[0]);
+      return;
+    }
+  }
+  status("The game didn't answer. Is it running, with the mod's settings reloading (core.hot_reload)?", "warn");
+  beep(150, 330);
+};
+async function lastCapture() { try { return await (await api("/api/status")).json(); } catch (e) { return {time:0, text:""}; } }
+
+async function loadSettings() {
+  const s = await (await api("/api/settings")).json();
+  settings = Object.assign({}, s.defaults || {}, s.user || {});
+  buildLockOpts();
+  buildShapeOpts();
+}
+// Sam's finger lengths and little-finger spread: settings of their own (every level, every item; no undo), written as moved.
+const LENGTH_KEYS = [["body.finger_length_thumb","Thumb"],["body.finger_length_index","Index"],["body.finger_length_middle","Middle + ring"],
+                     ["body.finger_length_little","Little"]];
+function fingerLengths() { return LENGTH_KEYS.map(([k]) => Math.max(0.5, Math.min(1.5, num(k, 1)))); }
+function buildShapeOpts() {
+  const box = document.getElementById("shapeOpts");
+  box.innerHTML = "";
+  const put = (key, v) => { settings[key] = v; pending[key] = String(v); if (!flushTimer) flushTimer = setTimeout(flush, 120); if (model) rebuild(); };
+  const showAll = [];
+  // (Not slider(): that one also saves the model's placement, and these don't need a model loaded.)
+  const row = (label, min, max, step, get, set) => {
+    const r = document.createElement("div"); r.className = "row slider";
+    r.innerHTML = `<label class="k">${label}</label><input type="range" min="${min}" max="${max}" step="${step}"><input type="number" min="${min}" max="${max}" step="${step}">`;
+    const rg = r.children[1], nb = r.children[2];
+    const show = () => { rg.value = nb.value = get(); };
+    const change = v => { v = Math.max(min, Math.min(max, +v)); if (isNaN(v)) return; set(v); show(); };
+    rg.addEventListener("input", () => change(rg.value));
+    nb.addEventListener("change", () => change(nb.value));
+    nb.addEventListener("keydown", e => { if (e.key === "Enter") change(nb.value); });
+    box.appendChild(r);
+    showAll.push(show);
+  };
+  LENGTH_KEYS.forEach(([key, label]) => row(label + " %", 50, 150, 1, () => Math.round(num(key, 1) * 100), v => put(key, +(v / 100).toFixed(3))));
+  row("Little spread °", -20, 30, 0.5, () => num("body.pinky_spread_deg", 8), v => put("body.pinky_spread_deg", +v.toFixed(1)));
+  showAll.forEach(s => s());
+  document.getElementById("resetShape").onclick = () => {
+    LENGTH_KEYS.forEach(([key]) => put(key, 1));
+    put("body.pinky_spread_deg", 8);
+    showAll.forEach(s => s());
+  };
+}
+// The lock-on mode and switches: game settings of their own (not part of a model, no undo), written when changed.
+function buildLockOpts() {
+  const box = document.getElementById("lockOpts");
+  box.innerHTML = "";
+  const set = async (key, value) => {
+    settings[key] = value;
+    try { await api("/api/set", key + "=" + value); status("Saved - the game shows it straight away.", "ok"); }
+    catch (e) { status("Couldn't save: " + e.message, "warn"); }
+  };
+  const mode = document.createElement("div"); mode.className = "row";
+  mode.innerHTML = `<label class="k">Hands</label><select>
+    <option value="anchor">Stay where they took hold until you let go</option>
+    <option value="animation">Go where Sam's grab animation puts them</option></select>`;
+  const sel = mode.querySelector("select");
+  sel.value = settings["body.lock_mode"] === "animation" ? "animation" : "anchor";
+  sel.addEventListener("change", () => set("body.lock_mode", sel.value));
+  box.appendChild(mode);
+  const snap = document.createElement("label"); snap.className = "auto"; snap.style.margin = "5px 0";
+  snap.innerHTML = `<input type="checkbox"> Snap the hand onto the pole, ledge or rung it grabs`;
+  snap.firstChild.checked = settings["body.lock_snap"] !== false;
+  snap.firstChild.addEventListener("change", e => set("body.lock_snap", e.target.checked ? "true" : "false"));
+  box.appendChild(snap);
+  const ease = document.createElement("div"); ease.className = "row slider";
+  ease.innerHTML = `<label class="k">Glide (s)</label><input type="range" min="0" max="1" step="0.05"><input type="number" min="0" max="1" step="0.05">`;
+  const er = ease.children[1], en = ease.children[2];
+  er.value = en.value = typeof settings["comfort.lock_ease_s"] === "number" ? settings["comfort.lock_ease_s"] : 0.2;
+  const putEase = v => { v = Math.max(0, Math.min(1, +v)); er.value = en.value = v; set("comfort.lock_ease_s", v.toFixed(2)); };
+  er.addEventListener("change", () => putEase(er.value));
+  er.addEventListener("input", () => en.value = er.value);
+  en.addEventListener("change", () => putEase(en.value));
+  en.addEventListener("keydown", e => { if (e.key === "Enter") putEase(en.value); });
+  ease.title = "How long a hand takes to glide onto its grab and back to your controller (0 = instant)";
+  box.appendChild(ease);
+  LOCK_SWITCHES.forEach(([key, label], i) => {
+    const l = document.createElement("label"); l.className = "auto"; l.style.margin = "5px 0"; if (i) l.style.marginLeft = "18px";
+    l.innerHTML = `<input type="checkbox"> ${label}`;
+    const cb = l.firstChild;
+    cb.checked = settings[key] !== false;
+    cb.addEventListener("change", () => set(key, cb.checked ? "true" : "false"));
+    box.appendChild(l);
+  });
+  const n = document.createElement("div"); n.className = "note";
+  n.textContent = "Holding a guard always uses Sam's grab (he moves, so a fixed spot would leave the hand behind).";
+  box.appendChild(n);
+}
+async function loadModel(name, resetHistory) {
+  if (!name) { model = null; document.getElementById("empty").style.display = ""; buildPanel(); return; }
+  try {
+    await loadSettings();
+    model = stripJson(await (await api("/api/model?name=" + encodeURIComponent(name))).text());
+  } catch (e) { model = null; status("Couldn't read " + name + ": " + e.message, "warn"); return; }
+  document.getElementById("empty").style.display = "none";
+  const tris = model.item.reduce((n, p) => n + p.tri.length / 3, 0);
+  document.getElementById("modelInfo").textContent = `${model.name} in the ${model.hand ? "right" : "left"} hand · ${tris} triangles · saved under ${model.keys}*` +
+    (model.hands.length ? "" : " · Sam's hands weren't captured (are his own hands on?)");
+  prepare();
+  st = stateFromSettings();
+  if (resetHistory) history = [], future = [];
+  buildPanel(); rebuildItem(); rebuild(); centreOnItem();
+}
+async function refreshList(pick) {
+  let names = [];
+  try { names = await (await api("/api/models")).json(); } catch (e) {}
+  const sel = document.getElementById("model"), cur = pick || sel.value;
+  sel.innerHTML = names.map(n => `<option>${n.replace(/&/g,"&amp;").replace(/</g,"&lt;")}</option>`).join("");
+  if (names.includes(cur)) sel.value = cur;
+  await loadModel(sel.value, true);
+}
+buildAxes();
+loadSettings().catch(() => {}).then(refreshList).then(async () => { const c = await lastCapture(); if (c.text) status("Last capture: " + c.text); });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

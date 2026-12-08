@@ -1,0 +1,15 @@
+run 'stage3' started: 31 steps, 16.8 s
+  t= 2.50 PASS moved_min_m (moved 3.40 m)
+  t= 5.00 PASS moved_min_m (moved 3.52 m)
+  t= 6.50 PASS turned_min_deg (turned 120.0 deg)
+  t= 8.20 PASS eye_changed_min (eye height 36.5 -> 64.0)
+  t= 9.70 PASS eye_changed_min (eye height 64.0 -> 36.5)
+  t=10.20 PASS buttons_down (held [night_vision])
+  t=10.50 PASS buttons_up (held [])
+  t=13.00 PASS buttons_up (held [])
+  t=13.00 PASS screen (screen moment yes)
+  t=14.50 PASS screen (screen moment no)
+  t=16.00 PASS buttons_down (held [quick_inventory])
+  t=16.00 PASS turned_max_deg (turned 0.0 deg)
+  t=16.80 PASS buttons_up (held [])
+run 'stage3' finished: 13 passed, 0 failed -> PASS
