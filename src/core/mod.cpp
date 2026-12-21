@@ -22,7 +22,7 @@ void Start();
 namespace scctvr::mod {
 namespace {
 
-constexpr const char* kVersion = "0.2.0-stage0";
+constexpr const char* kVersion = "0.2.1";
 
 HMODULE g_self = nullptr;
 std::wstring g_systemDir;  // Folder holding our d3d9.dll (the game's System folder).
