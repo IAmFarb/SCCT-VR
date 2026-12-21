@@ -57,8 +57,7 @@ bool Use(uintptr_t controller, uintptr_t interaction, const char* why) {
     LOG_I("wheel", "%s: %s is no longer offered", why, ue::ObjName(interaction).c_str());
     return false;
   }
-  touch::SelectInteraction(controller, i);
-  buttons::Tap("interact");
+  touch::RunInteraction(controller, interaction, i);  // 9h: a tap runs only the game's first; others by holding.
   LOG_I("wheel", "%s: %s (%d of %d)", why, ue::ObjName(interaction).c_str(), i + 1, touch::InteractionCount(controller));
   return true;
 }

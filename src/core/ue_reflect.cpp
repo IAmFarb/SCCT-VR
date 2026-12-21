@@ -5,7 +5,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <cctype>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "diagnostics/log.h"
@@ -217,24 +220,120 @@ std::string ObjPath(uintptr_t obj) {
 // property reads back as that, and an exact match missed it. Compared as the engine does.
 bool SameName(const std::string& a, const std::string& b) { return a.size() == b.size() && _stricmp(a.c_str(), b.c_str()) == 0; }
 
+int32_t ObjNameIndex(uintptr_t obj) { return obj && g_layout.objName >= 0 ? Read<int32_t>(obj + g_layout.objName, -1) : -1; }
+
+namespace {
+// 2026-12-08 (user: "rewrite anything that could allow more framerates"): FindObject and FindProperty read every object's
+// name as text - about 100k objects in a level, several ms a scan, and some callers look again every 2 s (a hitch each
+// time). The name table holds one entry per name ignoring case (see SameName), so a name asked for is turned into its
+// table index and objects are compared by that number: the same objects match, in the same order, for one read each.
+struct NameIndex {
+  std::mutex m;
+  std::unordered_map<std::string, std::vector<int32_t>> byText;  // Lower-case text -> the slots holding it.
+  std::vector<uintptr_t> indexed;  // Each slot's entry when it was indexed (a slot given a new entry is indexed again).
+  std::vector<uintptr_t> now;      // The table's entries as read this time.
+} g_names;
+
+std::string Lower(std::string s) {
+  for (char& c : s) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+// Brings the index up to date with the table: its pointers are read in one go and only new or changed slots read as text.
+void RefreshNamesLocked() {
+  TArrayHeader a{};
+  if (!g_layout.gnames || !ReadArray(g_layout.gnames, a) || a.num <= 0 || a.num > 4000000) {
+    g_names.now.clear();
+    return;
+  }
+  g_names.now.resize(a.num);
+  if (!SafeRead(a.data, g_names.now.data(), size_t(a.num) * 4))
+    for (int i = 0; i < a.num; ++i) g_names.now[i] = Read<uintptr_t>(a.data + i * 4);
+  g_names.indexed.resize(a.num, 0);
+  for (int i = 0; i < a.num; ++i) {
+    const uintptr_t e = g_names.now[i];
+    if (e == g_names.indexed[i]) continue;
+    g_names.indexed[i] = e;
+    if (!e) continue;
+    auto& slots = g_names.byText[Lower(EntryText(e, g_layout.nameEntryText, g_layout.namesWide))];
+    if (std::find(slots.begin(), slots.end(), i) == slots.end()) slots.push_back(i);
+  }
+}
+
+bool Has(const std::vector<int32_t>& v, int32_t x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+
+// The time spent looking objects up (logged with the frame timings: perf).
+std::mutex g_scanMutex;
+ScanStats g_scans;
+struct ScanTimer {
+  LARGE_INTEGER at{};
+  bool byName;
+  const std::string& what;
+  ScanTimer(bool byName, const std::string& what) : byName(byName), what(what) { QueryPerformanceCounter(&at); }
+  ~ScanTimer() {
+    static LARGE_INTEGER qpf{};
+    if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+    LARGE_INTEGER end;
+    QueryPerformanceCounter(&end);
+    const double ms = double(end.QuadPart - at.QuadPart) * 1000.0 / qpf.QuadPart;
+    std::lock_guard lock(g_scanMutex);
+    (byName ? g_scans.byName : g_scans.byClass) += 1;
+    (byName ? g_scans.nameMs : g_scans.classMs) += ms;
+    if (ms > g_scans.worstMs) g_scans.worstMs = ms, g_scans.worst = what;
+  }
+};
+}  // namespace
+
+std::vector<int32_t> NameIndices(const std::string& text) {
+  std::vector<int32_t> out;
+  if (text.empty()) return out;
+  std::lock_guard lock(g_names.m);
+  RefreshNamesLocked();
+  const auto it = g_names.byText.find(Lower(text));
+  if (it == g_names.byText.end()) return out;
+  for (const int32_t i : it->second)  // Each still holding that text (a slot can be given another name).
+    if (i < static_cast<int32_t>(g_names.now.size()) && g_names.now[i] &&
+        SameName(EntryText(g_names.now[i], g_layout.nameEntryText, g_layout.namesWide), text))
+      out.push_back(i);
+  return out;
+}
+
+ScanStats TakeScanStats() {
+  std::lock_guard lock(g_scanMutex);
+  ScanStats s = g_scans;
+  g_scans = {};
+  return s;
+}
+
 uintptr_t FindObject(const std::string& name, const std::string& className, const std::string& outerName) {
-  const int n = ObjectCount();
-  for (int i = 0; i < n; ++i) {
-    uintptr_t obj = ObjectAt(i);
-    if (!obj || !SameName(ObjName(obj), name)) continue;
-    if (!className.empty() && !SameName(ObjName(ObjClass(obj)), className)) continue;
-    if (!outerName.empty() && !SameName(ObjName(ObjOuter(obj)), outerName)) continue;
+  const ScanTimer timer(true, name);
+  if (name.empty() || g_layout.objName < 0) return 0;
+  const std::vector<int32_t> names = NameIndices(name);
+  if (names.empty()) return 0;  // No such name: no object can carry it.
+  std::vector<int32_t> classes, outers;
+  if (!className.empty() && (classes = NameIndices(className)).empty()) return 0;
+  if (!outerName.empty() && (outers = NameIndices(outerName)).empty()) return 0;
+  TArrayHeader a{};
+  if (!g_layout.gobjects || !ReadArray(g_layout.gobjects, a)) return 0;
+  for (int i = 0; i < a.num; ++i) {
+    const uintptr_t obj = Read<uintptr_t>(a.data + i * 4);
+    if (!obj || !Has(names, ObjNameIndex(obj))) continue;
+    if (!className.empty() && !Has(classes, ObjNameIndex(ObjClass(obj)))) continue;
+    if (!outerName.empty() && !Has(outers, ObjNameIndex(ObjOuter(obj)))) continue;
     return obj;
   }
   return 0;
 }
 
 std::vector<uintptr_t> FindInstancesOf(uintptr_t cls, size_t max) {
+  static const std::string kWhat = "(instances of a class)";
+  const ScanTimer timer(false, kWhat);
   std::vector<uintptr_t> found;
-  const int n = ObjectCount();
-  for (int i = 0; i < n && found.size() < max; ++i) {
-    uintptr_t obj = ObjectAt(i);
-    if (obj && ObjClass(obj) == cls) found.push_back(obj);
+  TArrayHeader a{};  // The table's header read once, not once an object.
+  if (!cls || !g_layout.gobjects || g_layout.objClass < 0 || !ReadArray(g_layout.gobjects, a)) return found;
+  for (int i = 0; i < a.num && found.size() < max; ++i) {
+    const uintptr_t obj = Read<uintptr_t>(a.data + i * 4);
+    if (obj && Read<uintptr_t>(obj + g_layout.objClass) == cls) found.push_back(obj);
   }
   return found;
 }
@@ -252,13 +351,19 @@ bool HasPropertyWord(const std::string& s) {
 }
 
 uintptr_t FindProperty(const std::string& className, const std::string& propName) {
+  const ScanTimer timer(true, propName);
   const int n = ObjectCount();
-  for (int i = 0; i < n; ++i) {
-    uintptr_t o = ObjectAt(i);
-    if (!o || !SameName(ObjName(o), propName)) continue;
-    uintptr_t outer = ObjOuter(o);
-    if (SameName(ObjName(outer), className) && SameName(ObjName(ObjClass(outer)), "Class") && HasPropertyWord(ObjName(ObjClass(o))))
-      return o;
+  // By name-table index (see FindObject); the "...Property" check, on text, only for the few of that name.
+  const std::vector<int32_t> props = NameIndices(propName), owners = NameIndices(className), classWord = NameIndices("Class");
+  TArrayHeader a{};
+  if (!props.empty() && !owners.empty() && !classWord.empty() && g_layout.objName >= 0 && g_layout.gobjects && ReadArray(g_layout.gobjects, a)) {
+    for (int i = 0; i < a.num; ++i) {
+      const uintptr_t o = Read<uintptr_t>(a.data + i * 4);
+      if (!o || !Has(props, ObjNameIndex(o))) continue;
+      const uintptr_t outer = ObjOuter(o);
+      if (Has(owners, ObjNameIndex(outer)) && Has(classWord, ObjNameIndex(ObjClass(outer))) && HasPropertyWord(ObjName(ObjClass(o))))
+        return o;
+    }
   }
   static std::vector<std::string> told;
   const std::string key = className + "." + propName;

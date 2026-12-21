@@ -13,3 +13,7 @@ out/
 
 # Runtime logs
 *.log
+
+# Release packages (attached to GitHub releases, not committed)
+dist/pkg/
+dist/*.zip

@@ -1056,6 +1056,10 @@ RECT g_lastScissor{};
 bool g_haveVP = false, g_haveScissor = false;
 unsigned g_hudSerial = 0;
 std::atomic<bool> g_hudDrawn{false};
+// 2026-12-08 (user: "when I click exit it doesn't go back to the VR screen"): the objectives screen (OPSAT) is drawn
+// with the HUD - its draws a frame rise while it's up and fall back when the game closes it, whatever closed it.
+unsigned g_hudDrawsThisFrame = 0;
+std::atomic<unsigned> g_hudDrawsLastFrame{0};
 void ReleaseHud() {
   if (g_hudSurf) g_hudSurf->Release(), g_hudSurf = nullptr;
   if (g_hudTex) g_hudTex->Release(), g_hudTex = nullptr;
@@ -1088,6 +1092,7 @@ HRESULT HookDIPInner(IDirect3DDevice9* dev, D3DPRIMITIVETYPE type, INT baseVerte
   }
   const bool quads = g_c24Quads;
   g_c24Quads = false;
+  if (g_curStride == 4 && g_curVS && g_curVS == g_hudVS && xr::Pass() <= 0) ++g_hudDrawsThisFrame;
   if (g_hideHud && g_curStride == 4 && xr::Pass() >= 0) {  // 7i: the game's HUD isn't drawn into the headset view.
     if (!g_hudVS && quads && g_curVS) g_hudVS = g_curVS, LOG_I("draw", "the game's HUD: vertex shader %p (its draws skipped in the headset view)", g_curVS);
     if (g_curVS && g_curVS == g_hudVS) {
@@ -1263,6 +1268,7 @@ HRESULT STDMETHODCALLTYPE HookPresent(IDirect3DDevice9* dev, const RECT* src, co
                                       const RGNDATA* dirty) {
   g_device = dev;
   ++g_presentSerial;
+  g_hudDrawsLastFrame = g_hudDrawsThisFrame, g_hudDrawsThisFrame = 0;
   unsigned frame = ++g_frames;
   if (g_logPresentStack.exchange(false)) stack::LogCallers("Present", stack::CurrentEsp());
   if (frame == 1) {
@@ -1429,6 +1435,19 @@ void HeadsetSize(D3DPRESENT_PARAMETERS* pp, HWND wnd, const char* what) {
     LOG_W("d3d9", "%s: the game asked for %ux%u, the last headset-sized device - its own %ux%u used", what, pp->BackBufferWidth, pp->BackBufferHeight,
           g_gameW, g_gameH);
     pp->BackBufferWidth = g_gameW, pp->BackBufferHeight = g_gameH;
+  }
+  // 2026-12-08 (the log: after the game was in the background during a load, it made its device again at 2560x1440 - its
+  // window's size - instead of the 1920x1440 it started at; the picture went 16:9: a wider view, the "lost depth", and
+  // the HUD laid out for another shape). KeepWindowSize holds the window, not the device: the game's device keeps the
+  // size of its first in-game one (vr.keep_window_size), as the widescreen fix set it up.
+  static UINT firstW = 0, firstH = 0;
+  if (pp->BackBufferWidth >= 320 && pp->BackBufferHeight >= 240) {
+    if (!firstW) {
+      firstW = pp->BackBufferWidth, firstH = pp->BackBufferHeight;
+    } else if ((pp->BackBufferWidth != firstW || pp->BackBufferHeight != firstH) && cfg->GetBool("vr.keep_window_size", true)) {
+      LOG_W("d3d9", "%s: the game asked for %ux%u - held at %ux%u, the size it started at", what, pp->BackBufferWidth, pp->BackBufferHeight, firstW, firstH);
+      pp->BackBufferWidth = firstW, pp->BackBufferHeight = firstH;
+    }
   }
   const UINT winW = pp->BackBufferWidth, winH = pp->BackBufferHeight;  // 0 x 0: the start-up probe device, left alone.
   (void)wnd;
@@ -2010,6 +2029,8 @@ int SamIdentify() {  // 8j: his draws are those whose palette halved; they repla
 }
 // 8b: the hidden HUD texture's surface (the game's HUD of the last left-eye pass), or null.
 IDirect3DSurface9* HudSurface() { return g_hudDrawn ? g_hudSurf : nullptr; }
+// How many draws the game's HUD made in the last frame (left eye, or the one picture on the virtual screen).
+unsigned HudDrawsLastFrame() { return g_hudDrawsLastFrame.load(); }
 
 void InstallD3D9Hooks(IDirect3D9* d3d) {
   if (auto orig = PatchSlot<CreateDevice_t>(d3d, kSlotCreateDevice, HookCreateDevice)) {

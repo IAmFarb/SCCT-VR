@@ -333,6 +333,8 @@ bool GameCursor(long& x, long& y) {
   return true;
 }
 
+unsigned long GameCursorTick() { return g_gameCursorTick; }
+
 void TakeObservedMouseMotion(long& dx, long& dy) {
   std::lock_guard lock(g_mutex);
   dx = g_observedDx;

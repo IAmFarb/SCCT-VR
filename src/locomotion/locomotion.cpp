@@ -159,7 +159,12 @@ void QuickReverse(uintptr_t controller, float aForward, float aStrafe) {
   int32_t& pawnYaw = *reinterpret_cast<int32_t*>(pawn + g_offRotation + 4);
   const int32_t target = ctrlYaw + static_cast<int32_t>(std::atan2(aStrafe, aForward) * 32768.0 / 3.14159265358979);
   const int16_t diff = static_cast<int16_t>(static_cast<uint16_t>(target - pawnYaw));  // Wrapped to +-32768.
-  if (std::abs(diff) > 21845) pawnYaw = target;  // More than 120 degrees off: face the new direction now.
+  // 9g (user: "it would go between the snappier movement we're supposed to have to the weighted movement"): only
+  // reversals (over 120 deg) were instant; any smaller change of direction had Sam turn at the game's fixed
+  // ~470 deg/s and walk a curve along his facing meanwhile (the log: his velocity off his facing for up to ~1 s).
+  // Now any change over input.quick_turn_deg (10) faces the new direction at once.
+  const double turnDeg = std::clamp(static_cast<double>(mod::Cfg()->GetFloat("input.quick_turn_deg", 10.0)), 0.0, 180.0);
+  if (std::abs(diff) > static_cast<int>(turnDeg * 65536.0 / 360.0)) pawnYaw = target;
 }
 
 // Stage 4 roomscale v3: walking in the room walks Sam. The camera keeps the view 1:1 with the head and
@@ -363,7 +368,12 @@ void OnPlayerTick(uintptr_t controller, float dt) {
     // 8i (user: "hitting up on the right stick pulled up the goggles instead of the EEV"): the game's EEVMode key is
     // "SwitchHeadset 0" (the goggles, up or down) - the EEV is its own command, run directly instead (below).
     if (action == "eev_vision" && cfg->GetBool("input.eev_command", true)) return true;
-    if (action == "wall_hug" && (weapons::DrawsGameWeapon() || takedown::KnifeDrawn() || throwing::Holding(0) || throwing::Holding(1) || body::HandAdjusting())) return true;  // 7n/7p: X adjusts the gun or knife held.
+    if (action == "wall_hug" && (weapons::DrawsGameWeapon() || takedown::KnifeDrawn() || throwing::Holding(0) || throwing::Holding(1) || body::HandAdjusting())) {  // 7n/7p: X adjusts the gun or knife held.
+      if (g_map.Get("wall_hug").justPressed)  // 9f: why X didn't hug the wall.
+        LOG_I("input", "X: no wall hug (%s)", weapons::DrawsGameWeapon() ? "a gun in hand" : takedown::KnifeDrawn() ? "the knife drawn" :
+                                              body::HandAdjusting() ? "hand adjustment" : "holding a throwable");
+      return true;
+    }
     // 7d: the mod raises the game's weapon itself. 7i (user: "left trigger activates the original games aiming, stop
     // that"): the trigger never does - the guns are drawn from the holsters (the mod's own taps still go through).
     if (action == "scope" && (weapons::DrawsGameWeapon() || cfg->GetBool("weapons.enabled", true))) return true;
@@ -551,9 +561,15 @@ void OnPlayerTick(uintptr_t controller, float dt) {
       // Wall hug (user: "make it so you can move in either direction no matter what direction you're facing"):
       // only movement along the wall counts. Stick left/right is left/right as you stand with your back to the
       // wall, whichever way you look; stick forward goes along the wall the way you look (back: the other way).
+      // 9g (user: "Make it so left always goes left and right always goes right"): a stick held mostly sideways
+      // goes by its sideways part alone (a diagonal used to add the forward part, which could cancel it out);
+      // forward/back only counts when the stick is mostly forward/back and you look clearly along the wall.
       const double axis = xrmath::ToRadians(camera::WallYawRelative() + 16384);  // Along the wall, to the right.
       const double look = xrmath::ToRadians(camera::ViewYawRelative());
-      const double along = std::clamp(strafe + forward * std::cos(look - axis), -1.0, 1.0);
+      double along = 0;
+      if (std::abs(strafe) >= std::abs(forward)) along = strafe;
+      else if (const double c = std::cos(look - axis); std::abs(c) > 0.5) along = forward * (c > 0 ? 1.0 : -1.0);
+      along = std::clamp(along, -1.0, 1.0);
       frameYaw = 0;
       forward = static_cast<float>(along * std::cos(axis));
       strafe = static_cast<float>(along * std::sin(axis));

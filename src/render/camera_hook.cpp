@@ -23,6 +23,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 #include "core/xr_math.h"
 #include "diagnostics/log.h"
 #include "diagnostics/stack.h"
+#include "input/dinput_inject.h"
 #include "input/xr_session.h"
 #include "body/sam_hands.h"
 #include "debug/debug_menu.h"
@@ -35,6 +36,7 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace scctvr::render {
 void RequestPresentStackLog();
 unsigned DeviceGeneration();  // 8m: device_hooks - a new device (a mission, an alt-tab).
+unsigned HudDrawsLastFrame();  // device_hooks: the game's HUD draws in the last frame.
 }
 namespace scctvr::locomotion {
 void Init();
@@ -145,7 +147,78 @@ int ActiveView(uintptr_t controller) {
 }
 int g_opsatViewWas = -1;  // m_eActiveView when the OPSAT was asked for.
 int g_opsatView = -1;     // The value it changed to: the OPSAT's (-1 = not seen yet).
+// 2026-12-08 (user's clip: EXIT clicked on the objectives screen, the view stayed on the virtual screen; the log: none of
+// the values above changed): the OPSAT is drawn with the HUD, so the HUD's draws a frame (render::HudDrawsLastFrame) jump
+// while it's up. The usual count before it was asked for is the baseline; once the count has risen well above it and
+// then stays close to it for 12 ticks, the game closed the OPSAT (its EXIT, or anything else).
+double g_hudDrawsUsual = -1;  // Running average of the HUD's draws a frame, while the OPSAT isn't up.
+double g_opsatBase = -1, g_opsatNow = 0, g_opsatPeak = 0;
+int g_opsatLowTicks = 0;
+bool WatchOpsatDraws() {
+  const double d = render::HudDrawsLastFrame();
+  if (!g_forceScreen) {
+    g_hudDrawsUsual = g_hudDrawsUsual < 0 ? d : g_hudDrawsUsual + (d - g_hudDrawsUsual) * 0.05;
+    return false;
+  }
+  if (g_opsatBase < 0) return false;
+  g_opsatNow += (d - g_opsatNow) * 0.3;
+  g_opsatPeak = std::max(g_opsatPeak, g_opsatNow);
+  const bool seenUp = g_opsatPeak > g_opsatBase * 1.5 + 15;
+  const bool backDown = g_opsatNow < g_opsatBase * 1.25 + 8;
+  static DWORD lastLog = 0;
+  if (GetTickCount() - lastLog > 1000)
+    lastLog = GetTickCount(), LOG_I("camera", "objectives screen: HUD draws a frame %.0f (before it %.0f, highest %.0f)", g_opsatNow, g_opsatBase, g_opsatPeak);
+  g_opsatLowTicks = seenUp && backDown ? g_opsatLowTicks + 1 : 0;
+  if (g_opsatLowTicks < 12) return false;
+  LOG_I("camera", "objectives screen closed by the game (HUD draws a frame %.0f, %.0f while it was up, %.0f before)", g_opsatNow, g_opsatPeak, g_opsatBase);
+  g_forceScreen = false, g_opsatBase = -1, g_opsatLowTicks = 0, g_opsatView = -1, g_opsatGuiChanged = false, g_opsatHudChanged = false;
+  return true;
+}
+// 9f (user: "on the objective menu it still does the same thing when I hit exit"; the log: the HUD's draws stayed at
+// 112 after EXIT - the virtual screen draws the game's whole HUD, about as many draws as the OPSAT): the game recentres
+// the Windows cursor (SetCursorPos) every frame while one of its pointer screens is up, and not in play - the log's
+// counts matched each opening of the OPSAT to its closing. Once the game has done that since the OPSAT was asked for,
+// a stop of 600 ms (the game in front) is the OPSAT closed by the game.
+// 9g (user, again: "When I hit exit it's still not going back to gameplay"; the log: up, the HUD drew 141 a frame and the
+// game set its pointer every frame; after EXIT, 43-64 draws - the flat screen's whole HUD, above the VR view's 22 the
+// first rule waited for - and the pointer set only when the hand's beam moved it, 30-90 ms apart): closed is now the
+// draws fallen under 55% of the OPSAT's highest AND the pointer no longer set every frame, for 15 ticks running.
+bool GameInFront();
+bool WatchOpsatCursor() {
+  static DWORD lastT = 0;
+  static double everyFrame = 0;  // Share of recent ticks the game set its pointer on (1 = every one).
+  static int lowTicks = 0;
+  const DWORD t = dinput::GameCursorTick(), now = GetTickCount();
+  const bool fresh = t != lastT;
+  lastT = t;
+  if (!g_forceScreen || !mod::Cfg()->GetBool("ui.opsat_cursor_close", true)) {
+    everyFrame = 0, lowTicks = 0;
+    return false;
+  }
+  everyFrame += ((fresh ? 1.0 : 0.0) - everyFrame) * 0.1;
+  const bool seen = t && static_cast<int32_t>(t - g_opsatAskedAt) >= 0;
+  static DWORD lastLog = 0;
+  if (now - lastLog > 1000)
+    lastLog = now, LOG_I("camera", "objectives screen: the game's pointer %s, set on %.0f%% of ticks; HUD draws %.0f of %.0f highest", seen ? ("last set " + std::to_string(now - t) + " ms ago").c_str() : "not set yet",
+                         everyFrame * 100, g_opsatNow, g_opsatPeak);
+  if (!seen || now - g_opsatAskedAt < 1000 || !GameInFront()) return false;
+  const char* why = nullptr;
+  if (now - t >= 600) {
+    why = "its pointer stopped";
+  } else {
+    const bool wasUp = g_opsatBase >= 0 && g_opsatPeak > g_opsatBase * 1.5 + 15;
+    lowTicks = wasUp && g_opsatNow < g_opsatPeak * 0.55 && everyFrame < 0.6 ? lowTicks + 1 : 0;
+    if (lowTicks >= 15) why = "its draws fell and its pointer is no longer set every frame";
+  }
+  if (!why) return false;
+  LOG_I("camera", "objectives screen closed by the game (%s: HUD draws %.0f of %.0f highest, pointer on %.0f%% of ticks)", why, g_opsatNow,
+        g_opsatPeak, everyFrame * 100);
+  g_forceScreen = false, g_opsatBase = -1, g_opsatLowTicks = 0, g_opsatView = -1, g_opsatGuiChanged = false, g_opsatHudChanged = false;
+  lowTicks = 0;
+  return true;
+}
 void WatchOpsat(uintptr_t controller) {
+  if (WatchOpsatDraws() || WatchOpsatCursor()) return;  // (The draws first: they update the counts the pointer rule reads.)
   {
     const int view = ActiveView(controller);
     static int loggedView = -2;
@@ -235,7 +308,10 @@ bool ScreenState(uintptr_t controller) {
   // ~10 m ahead, which its zoom moves): the virtual screen (the game's own view, zoom and afterglow) was made the default -
   // then put back (user: "go back to headset view version"); ui.eev_screen chooses.
   if (s == "s_EEV") return mod::Cfg()->GetBool("ui.eev_screen", false);  // 8l: on the virtual screen; 8o: off - in the headset view.
-  return s == "s_Computer" || s == "s_Keyboard" || s == "s_ScanFiles";
+  // 2026-12-08 (user's clip: opening a file cabinet went to the windowed view): s_ScanFiles is searching a file cabinet -
+  // an animation in the world with nothing on the HUD to read, so it stays in the headset view. Only states that put
+  // their screen on the game's HUD (a computer's, a keyboard's) go to the virtual screen.
+  return s == "s_Computer" || s == "s_Keyboard";
 }
 bool IsScreenContext(uintptr_t controller) {
   WatchOpsat(controller);
@@ -351,15 +427,39 @@ void LogPawnOnce(uintptr_t pawn) {
 // independent exponential (time constant comfort.eye_height_smoothing_ms; 0 = off). Only this
 // game-driven height is eased; the tracked head offset added later is never smoothed. Large jumps
 // (teleports, level changes, > 1.5 m) snap immediately so the eye never drifts through geometry.
-float SmoothedEyeZ(uintptr_t pawn, float targetZ) {
-  static uintptr_t lastPawn = 0;
-  static float z = 0.f;
-  static LARGE_INTEGER last{}, freq{};
+// 2026-12-08 (user: "double check that the right eye jittering should be fixed"): the right eye's pass draws the same
+// moment as the left's, but ~3 ms later (the left eye is drawn in between). The view's easing steps measured their step by
+// the clock and took the right eye's pass to have "dt ~ 0" - it never did, so they moved on again in it, and the right eye
+// was drawn from a slightly different place than the left by an amount that changed every frame: a shimmer in that eye
+// whenever the view was easing (eye height on slopes and stairs, crouching, glides, pull-ups, crawl caps). The time since
+// the last frame's step, read here: none in the right eye's pass, and the clock isn't moved on by it.
+double StepSeconds(LARGE_INTEGER& last) {
+  static LARGE_INTEGER freq{};
   if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+  if (xr::Pass() == 1) return 0.0;
   LARGE_INTEGER now;
   QueryPerformanceCounter(&now);
   const double dt = last.QuadPart ? double(now.QuadPart - last.QuadPart) / freq.QuadPart : 0.0;
   last = now;
+  return dt;
+}
+// The moment of this frame's view (seconds): the left eye's in the right eye's pass.
+double ViewNow() {
+  static LARGE_INTEGER freq{};
+  static double left = 0;
+  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+  if (xr::Pass() == 1 && left > 0) return left;
+  LARGE_INTEGER q;
+  QueryPerformanceCounter(&q);
+  left = double(q.QuadPart) / freq.QuadPart;
+  return left;
+}
+
+float SmoothedEyeZ(uintptr_t pawn, float targetZ) {
+  static uintptr_t lastPawn = 0;
+  static float z = 0.f;
+  static LARGE_INTEGER last{};
+  const double dt = StepSeconds(last);
   const double tauMs = mod::Cfg()->GetFloat("comfort.eye_height_smoothing_ms", 120);
   // BUG-012 diagnostics: log fast vertical changes of the eye target (climbs, ledges, crates) so
   // the trajectory can be read back: per-frame jump, gap to the eased height, and whether it snapped.
@@ -468,12 +568,8 @@ void GlideTraversal(uintptr_t controller, PlayerCalcViewParms* p) {
   static FVector loc{};
   static double yaw = 0;
   static DWORD tailUntil = 0;
-  static LARGE_INTEGER last{}, freq{};
-  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  const double dt = last.QuadPart ? double(now.QuadPart - last.QuadPart) / freq.QuadPart : 0.0;
-  last = now;
+  static LARGE_INTEGER last{};
+  const double dt = StepSeconds(last);  // (None in the right eye's pass.)
   const double tau = mod::Cfg()->GetFloat("comfort.traversal_glide_ms", 180) / 1000.0;
   const std::string& state = comfort::LiveState(controller);
   const bool traversal = tau > 0 && (comfort::IsTransitionState(state) || comfort::IsClimbState(state) || comfort::IsInteractState(state) ||
@@ -496,7 +592,7 @@ void GlideTraversal(uintptr_t controller, PlayerCalcViewParms* p) {
     return;
   }
   active = true;
-  if (dt > 0) {  // Second (right-eye) pass of a tick: dt ~ 0, same values as the left eye.
+  if (dt > 0) {  // Second (right-eye) pass of a tick: dt 0, same values as the left eye.
     const double k = 1.0 - std::exp(-std::min(dt, 0.1) / tau);
     loc.X += static_cast<float>(dx * k), loc.Y += static_cast<float>(dy * k), loc.Z += static_cast<float>(dz * k);
     yaw += dyaw * k;
@@ -673,11 +769,7 @@ void HoistPath(uintptr_t controller, PlayerCalcViewParms* p) {
   static double T = 1.0;
   static std::string cur, prev;  // This state and the one before it.
   static bool jumpPending = false;  // A jump pull-up is playing: glide when Sam lands.
-  static LARGE_INTEGER freq{};
-  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-  LARGE_INTEGER q;
-  QueryPerformanceCounter(&q);
-  const double now = double(q.QuadPart) / freq.QuadPart;
+  const double now = ViewNow();  // The left eye's moment in the right eye's pass.
   if (offTop == -2) {
     offTop = ue::OffsetOf("EPawn", "m_geoTopPoint");
     offAnim = ue::OffsetOf("EPlayerController", "m_HoistAnimOffset");
@@ -800,7 +892,12 @@ void WallView(uintptr_t controller, PlayerCalcViewParms* p) {
   }
   const int32_t a = body + 16384, b = body - 16384;
   const auto dist = [](int32_t x, int32_t y) { return std::abs(static_cast<int16_t>(static_cast<uint16_t>(x - y))); };
-  g_wallAwayYaw = dist(a, want) <= dist(b, want) ? a : b;
+  const int32_t pick = dist(a, want) <= dist(b, want) ? a : b;
+  // 9g (user: "was having inconsistent problems moving back and forth"): Sam turns round (~120-180 deg over up
+  // to a second) whenever he reverses along the wall, and following his facing mid-turn swung the wall's
+  // direction - and with it which way the stick moved him. Once on the wall the direction only follows his
+  // facing within 20 deg (a slightly bent wall), never through a turn.
+  if (!g_wallActive || dist(pick, g_wallAwayYaw) <= 3641) g_wallAwayYaw = pick;
   if (!g_wallActive) LOG_I("camera", "wall hug: view faces away from the wall (yaw %d)", g_wallAwayYaw & 0xFFFF);
   g_wallActive = true;
   p->CameraRotation.Yaw = g_wallAwayYaw;
@@ -811,12 +908,8 @@ void WallView(uintptr_t controller, PlayerCalcViewParms* p) {
 // recentered right axis (eased in/out over 0.5 s); looking straight ahead then looks at the floor.
 xrmath::Quat FeetUpFrame(uintptr_t controller) {
   static double blend = 0;
-  static LARGE_INTEGER last{}, freq{};
-  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  const double dt = last.QuadPart ? std::min(0.1, double(now.QuadPart - last.QuadPart) / freq.QuadPart) : 0.0;
-  last = now;
+  static LARGE_INTEGER last{};
+  const double dt = std::min(0.1, StepSeconds(last));  // (None in the right eye's pass.)
   const bool feetUp = comfort::LiveState(controller) == "s_HandOverHandFeetUp";
   // PLAYTEST-5n ("when I hit jump when holding onto a pipe make sure the view goes straight down and then from there
   // let the player adjust"): wherever the head looks as the legs go up ends up looking straight down. Its yaw
@@ -881,12 +974,8 @@ void FreeClimbView(PlayerCalcViewParms* p) {
   static double off[3] = {0, 0, 0};
   static FVector prev{};
   static bool havePrev = false;
-  static LARGE_INTEGER last{}, freq{};
-  if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
-  LARGE_INTEGER now;
-  QueryPerformanceCounter(&now);
-  const double dt = last.QuadPart ? double(now.QuadPart - last.QuadPart) / freq.QuadPart : 0.0;
-  last = now;
+  static LARGE_INTEGER last{};
+  const double dt = StepSeconds(last);  // (None in the right eye's pass.)
   const double radius = mod::Cfg()->GetFloat("comfort.climb_free_cm", 30.0);
   bool active = radius > 0 && g_freeClimb.at && GetTickCount() - g_freeClimb.at < 150;
   // 9d (user's clip: "when I got on the ladder from the top it put me not center"; the log: "free view 30 cm from Sam's
@@ -985,28 +1074,51 @@ void KeepOutOfGuardHead(uintptr_t controller, PlayerCalcViewParms* p) {
 
 // 9e (user: "massive framerate [drops], might be caused by being able to see through the wall", and a black field at the
 // bottom of the view squeezing through a gap; the log: 4,900 draws a frame there against ~700 elsewhere - a view inside or
-// past a wall sees the level from outside, where the engine's culling lets everything through). The eye is kept on Sam's
-// side of the world's geometry: a line from his centre to the eye, and an eye past what it meets is put
+// past a wall sees the level from outside, where the engine's culling lets everything through). The view is kept on Sam's
+// side of the world's geometry: a line from his centre to the head, and a head past what it meets is put
 // comfort.view_wall_margin_cm short of it. On the ground, crawling and squeezing only (a climb's view paths cross ledges
 // on purpose).
-void KeepOutOfWalls(uintptr_t controller, PlayerCalcViewParms* p) {
+// 9f (user's clip: a door shut through Sam, "my vision bugs out and I'm not able to recover"; the log: both eyes at Sam's
+// centre, separation 0.00): each eye was pulled along its own line, so a wall at Sam's centre put both eyes on that one
+// point - no depth, the view at his waist. Now the head centre is traced (once a frame, the right eye reuses the left's)
+// and both eyes move by the same amount, keeping their separation; and a line that meets something at Sam's very centre
+// (he's inside it: nothing to keep the view on the near side of) leaves the view alone.
+void KeepOutOfWalls(uintptr_t controller, PlayerCalcViewParms* p, const xrmath::Vec3& eyeFromHead) {
+  static bool haveShift = false;
+  static FVector shift{};
+  const int pass = xr::Pass();
+  if (pass == 1) {  // The left eye's trace this frame.
+    if (haveShift) p->CameraLocation = {p->CameraLocation.X + shift.X, p->CameraLocation.Y + shift.Y, p->CameraLocation.Z + shift.Z};
+    return;
+  }
+  haveShift = false;
   auto cfg = mod::Cfg();
   const uintptr_t pawn = p->ViewActor;
   if (!pawn || g_off.location < 0 || !cfg->GetBool("comfort.view_wall_check", true)) return;
   const std::string& st = comfort::LiveState(controller);
   if (!comfort::IsGroundState(st) && !comfort::IsCrawlState(st) && st != "s_NarrowGap") return;
   const FVector c = ue::Read<FVector>(pawn + g_off.location);
-  const float s[3] = {c.X, c.Y, c.Z}, e[3] = {p->CameraLocation.X, p->CameraLocation.Y, p->CameraLocation.Z};
+  const float s[3] = {c.X, c.Y, c.Z};
+  const float e[3] = {static_cast<float>(p->CameraLocation.X - eyeFromHead.x), static_cast<float>(p->CameraLocation.Y - eyeFromHead.y),
+                      static_cast<float>(p->CameraLocation.Z - eyeFromHead.z)};  // The head centre.
   float h[3];
   if (TraceWorld(pawn, s, e, h) <= 0) return;
   const double dx = e[0] - s[0], dy = e[1] - s[1], dz = e[2] - s[2], len = std::sqrt(dx * dx + dy * dy + dz * dz);
   if (len < 1e-3) return;
   const double hitAt = ((h[0] - s[0]) * dx + (h[1] - s[1]) * dy + (h[2] - s[2]) * dz) / len;
-  const double keep = std::clamp(hitAt - cfg->GetFloat("comfort.view_wall_margin_cm", 8.0), 0.0, len);
-  p->CameraLocation = {static_cast<float>(s[0] + dx * keep / len), static_cast<float>(s[1] + dy * keep / len), static_cast<float>(s[2] + dz * keep / len)};
+  const double margin = cfg->GetFloat("comfort.view_wall_margin_cm", 8.0);
   static DWORD lastLog = 0;
+  if (hitAt <= margin) {  // Something at Sam's centre: he's inside it.
+    if (GetTickCount() - lastLog > 2000)
+      lastLog = GetTickCount(), LOG_I("camera", "view not kept out of a wall: Sam's centre is inside something (%.0f units) (%s)", hitAt, st.c_str());
+    return;
+  }
+  const double back = len - std::min(hitAt - margin, len);
+  shift = {static_cast<float>(-dx * back / len), static_cast<float>(-dy * back / len), static_cast<float>(-dz * back / len)};
+  haveShift = true;
+  p->CameraLocation = {p->CameraLocation.X + shift.X, p->CameraLocation.Y + shift.Y, p->CameraLocation.Z + shift.Z};
   if (GetTickCount() - lastLog > 2000)
-    lastLog = GetTickCount(), LOG_I("camera", "view kept out of a wall: %.0f units back (%s)", len - keep, st.c_str());
+    lastLog = GetTickCount(), LOG_I("camera", "view kept out of a wall: %.0f units back (%s)", back, st.c_str());
 }
 
 void ApplyVr(uintptr_t controller, PlayerCalcViewParms* p) {
@@ -1080,19 +1192,38 @@ void ApplyVr(uintptr_t controller, PlayerCalcViewParms* p) {
     }
   }
   if (int32_t held = 0; !eevAim && throwing::HeldViewYaw(held)) bodyYaw = held;  // 8p: a throw turns the controller along it.
+  // 9h (user's clip, 2026-12-08 20:49: the right eye still a headset frame off every third frame, with the copies proven
+  // finished and the eyes' positions an exact eye-width apart): the body's yaw and the recentre yaw are read again in the
+  // right eye's pass, so anything that turned the controller or the recentre between the passes turned the right eye
+  // alone. The right eye now takes the left's, and how often they differed is logged with the eyes' check below.
+  static int32_t leftBodyYaw = 0, leftRecenterYaw = 0;
+  static bool haveLeftYaw = false;
+  static unsigned yawDiffered = 0;
+  static int32_t yawDiffMax = 0;
+  int32_t recenterYaw = g_vr.recenterYaw;
+  if (pass == 0) {
+    leftBodyYaw = bodyYaw, leftRecenterYaw = recenterYaw, haveLeftYaw = true;
+  } else if (pass == 1 && haveLeftYaw) {
+    const int32_t d = std::abs(static_cast<int16_t>(static_cast<uint16_t>(bodyYaw - leftBodyYaw))) +
+                      std::abs(static_cast<int16_t>(static_cast<uint16_t>(recenterYaw - leftRecenterYaw)));
+    if (d) ++yawDiffered, yawDiffMax = std::max(yawDiffMax, d);
+    bodyYaw = leftBodyYaw, recenterYaw = leftRecenterYaw;
+  } else {
+    haveLeftYaw = false;
+  }
   const double upm = 100.0 * mod::Cfg()->GetFloat("render.world_scale", 1.0);  // SCCT: ~100 units/m (PLAYTEST-1c).
   if (pass != 1) {  // Roomscale anchor: once per tick (the left pass, or the mono pass), from the head centre.
     const xrmath::Vec3 hc = xrmath::XrToUe(head.position);
     const xrmath::Vec3 headOff = xrmath::YawRotate(
-        {(hc.x - g_vr.origin.x) * upm, (hc.y - g_vr.origin.y) * upm, 0}, bodyYaw - g_vr.recenterYaw);
+        {(hc.x - g_vr.origin.x) * upm, (hc.y - g_vr.origin.y) * upm, 0}, bodyYaw - recenterYaw);
     UpdateRoomscale(controller, p->CameraLocation.X, p->CameraLocation.Y, headOff, bodyYaw);
     // The tracking -> world mapping this tick, for hands (Stage 5c): the same transform as the view.
     g_mapping = {true, p->CameraLocation.X + g_rs.ax, p->CameraLocation.Y + g_rs.ay,
-                 p->CameraLocation.Z + mod::Cfg()->GetFloat("comfort.height_offset_m", 0.0) * upm, bodyYaw - g_vr.recenterYaw, upm};
+                 p->CameraLocation.Z + mod::Cfg()->GetFloat("comfort.height_offset_m", 0.0) * upm, bodyYaw - recenterYaw, upm};
   }
   xrmath::Vec3 offset = xrmath::YawRotate(
       {(pos.x - g_vr.origin.x) * upm, (pos.y - g_vr.origin.y) * upm, (pos.z - g_vr.origin.z) * upm},
-      bodyYaw - g_vr.recenterYaw);
+      bodyYaw - recenterYaw);
   p->CameraLocation.X += static_cast<float>(g_rs.ax + offset.x);
   p->CameraLocation.Y += static_cast<float>(g_rs.ay + offset.y);
   p->CameraLocation.Z += static_cast<float>(offset.z + mod::Cfg()->GetFloat("comfort.height_offset_m", 0.0) * upm);
@@ -1102,12 +1233,8 @@ void ApplyVr(uintptr_t controller, PlayerCalcViewParms* p) {
   {
     static float capEased = 0.f;
     static bool capOn = false;
-    static LARGE_INTEGER lastQ{}, freqQ{};
-    if (!freqQ.QuadPart) QueryPerformanceFrequency(&freqQ);
-    LARGE_INTEGER nowQ;
-    QueryPerformanceCounter(&nowQ);
-    const double capDt = lastQ.QuadPart ? double(nowQ.QuadPart - lastQ.QuadPart) / freqQ.QuadPart : 0.0;
-    lastQ = nowQ;
+    static LARGE_INTEGER lastQ{};
+    const double capDt = StepSeconds(lastQ);  // (None in the right eye's pass.)
     const std::string& capState = comfort::LiveState(controller);  // Not while a pull-up/ladder glide leads Sam upward.
     const bool tight = capState == "s_Vent" || capState == "s_NarrowGap";
     // 6c ("I need physical crouches to be smooth up to down, nothing interrupting the flow"): on open ground the cap
@@ -1140,8 +1267,14 @@ void ApplyVr(uintptr_t controller, PlayerCalcViewParms* p) {
     ApplyFollowers();  // 7z: held items onto this view's mapping.
   }
   KeepOutOfGuardHead(controller, p);  // 5t: not into the head of a guard being held / choked.
-  KeepOutOfWalls(controller, p);      // 9e: nor past a wall.
-  p->CameraRotation = {hmd.pitch, bodyYaw + hmd.yaw - g_vr.recenterYaw, hmd.roll};
+  {  // 9e: nor past a wall (9f: the head centre is kept out, both eyes moved alike).
+    const xrmath::Vec3 hc = xrmath::XrToUe(headC.position);
+    const xrmath::Vec3 eyeFromHead =
+        pass >= 0 ? xrmath::YawRotate({(pos.x - hc.x) * upm, (pos.y - hc.y) * upm, (pos.z - hc.z) * upm}, bodyYaw - recenterYaw)
+                  : xrmath::Vec3{0, 0, 0};
+    KeepOutOfWalls(controller, p, eyeFromHead);
+  }
+  p->CameraRotation = {hmd.pitch, bodyYaw + hmd.yaw - recenterYaw, hmd.roll};
   // 8o (user: "I want the EEV HUD in the VR and have it function like it does in the actual game"): in the EEV the
   // headset view stays (its HUD drawn in it, ui.eev_screen off) and the EEV aims where you look - the controller's
   // rotation is the head's, which the game's EEV traces and scans along (its mouse aim in the game).
@@ -1159,7 +1292,36 @@ void ApplyVr(uintptr_t controller, PlayerCalcViewParms* p) {
   // Stereo check: every ~3 s, log both passes' final camera so the eye separation is visible in the log.
   static DWORD lastStereoLog = 0;
   static FVector leftLoc{};
-  if (pass == 0) leftLoc = p->CameraLocation;
+  static FRotator leftRot{};
+  if (pass == 0) leftLoc = p->CameraLocation, leftRot = p->CameraRotation;
+  if (pass == 1) {  // 2026-12-08: the eyes' distance apart, every frame - steady at the eye width unless something drifts.
+    static double sepMin = 1e9, sepMax = 0, sepSum = 0;
+    static unsigned sepN = 0;
+    static DWORD sepSince = GetTickCount();
+    // 9h: and their view angles - the right's minus the left's, which should hold still (only the headset's own eye angles).
+    static int turnMin[3] = {65536, 65536, 65536}, turnMax[3] = {-65536, -65536, -65536};
+    const int turn[3] = {static_cast<int16_t>(static_cast<uint16_t>(p->CameraRotation.Pitch - leftRot.Pitch)),
+                         static_cast<int16_t>(static_cast<uint16_t>(p->CameraRotation.Yaw - leftRot.Yaw)),
+                         static_cast<int16_t>(static_cast<uint16_t>(p->CameraRotation.Roll - leftRot.Roll))};
+    for (int i = 0; i < 3; ++i) turnMin[i] = std::min(turnMin[i], turn[i]), turnMax[i] = std::max(turnMax[i], turn[i]);
+    const double dx = p->CameraLocation.X - leftLoc.X, dy = p->CameraLocation.Y - leftLoc.Y, dz = p->CameraLocation.Z - leftLoc.Z;
+    const double sep = std::sqrt(dx * dx + dy * dy + dz * dz);
+    sepMin = std::min(sepMin, sep), sepMax = std::max(sepMax, sep), sepSum += sep, ++sepN;
+    if (GetTickCount() - sepSince > 10000) {
+      const xrmath::Vec3 a = xr::Eye(0).position, b = xr::Eye(1).position;
+      const double ipdMm = 1000.0 * std::sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z));
+      LOG_I("stereo", "eyes apart: %.2f units on average, %.2f to %.2f (%u frames; the headset's IPD %.1f mm)", sepSum / sepN, sepMin,
+            sepMax, sepN, ipdMm);
+      constexpr double kDeg = 360.0 / 65536.0;
+      LOG_I("stereo", "eyes' view angles, right minus left: pitch %.2f to %.2f, yaw %.2f to %.2f, roll %.2f to %.2f deg; Sam's or the recentre "
+            "yaw changed between the eyes in %u frames (up to %.2f deg; the right eye kept the left's)",
+            turnMin[0] * kDeg, turnMax[0] * kDeg, turnMin[1] * kDeg, turnMax[1] * kDeg, turnMin[2] * kDeg, turnMax[2] * kDeg, yawDiffered,
+            yawDiffMax * kDeg);
+      sepMin = 1e9, sepMax = 0, sepSum = 0, sepN = 0, sepSince = GetTickCount();
+      for (int i = 0; i < 3; ++i) turnMin[i] = 65536, turnMax[i] = -65536;
+      yawDiffered = 0, yawDiffMax = 0;
+    }
+  }
   if (pass == 1 && GetTickCount() - lastStereoLog > 3000) {
     lastStereoLog = GetTickCount();
     const float dx = p->CameraLocation.X - leftLoc.X, dy = p->CameraLocation.Y - leftLoc.Y, dz = p->CameraLocation.Z - leftLoc.Z;
@@ -1274,6 +1436,10 @@ void __fastcall HookProcessEvent(uintptr_t self, void* edx, uintptr_t function, 
       LOG_I("perf", "mod game logic: %.2f ms per tick (%u ticks)", total / ticks, ticks);
       LOG_I("perf", "game tick time: avg %.2f ms, min %.2f, max %.2f, %u of %u under 1 ms, %u held at the game's frame cap; game time %.2f s in %.2f s real",
             dtSum * 1000.0 / ticks, dtMin * 1000.0, dtMax * 1000.0, dtTiny, ticks, dtAtCap, dtSum, wallMs / 1000.0);
+      // 2026-12-08: the mod's object lookups (full passes over the engine's object list), which can each cost a frame.
+      if (const ue::ScanStats sc = ue::TakeScanStats(); sc.byName + sc.byClass)
+        LOG_I("perf", "mod object lookups: %u by name (%.2f ms), %u by class (%.2f ms); the slowest %.2f ms (%s)", sc.byName,
+              sc.nameMs, sc.byClass, sc.classMs, sc.worstMs, sc.worst.c_str());
       total = 0, ticks = 0, since = GetTickCount();
       dtSum = 0, dtMin = 1e9, dtMax = 0, dtTiny = 0, dtAtCap = 0;
     }
@@ -1319,10 +1485,21 @@ void __fastcall HookProcessEvent(uintptr_t self, void* edx, uintptr_t function, 
     // on that floating screen too (ui.optic_screen).
     const std::string& live = comfort::LiveState(self);
     // 9d: the optic cable is the headset view now, turned by the head (ui.optic_head); the floating screen only with that off.
-    const bool opticHead = !screen && live == "s_OpticCable" && mod::Cfg()->GetBool("ui.optic_head", true);
+    // 9f (user's clip: "there's a weird camera jump up before it goes to the view under the door. Make it so there isn't
+    // any camera movement till it changes to the under the door optic camera view"; the log: s_OpticCable 1.3 s before
+    // m_eActiveView left 0, Normal): the game's camera swings over the door first. The headset keeps the first-person
+    // view until the game's view is the cable's.
+    const bool opticState = !screen && live == "s_OpticCable";
+    const bool opticHeadOn = mod::Cfg()->GetBool("ui.optic_head", true);
+    const bool opticHead = opticState && opticHeadOn && ActiveView(self) != 0;
+    {
+      static bool waitTold = false;
+      if (opticState && opticHeadOn && !opticHead && !waitTold) LOG_I("camera", "optic cable: first-person view until the cable's camera is up");
+      waitTold = opticState && !opticHead;
+    }
     g_opticView = opticHead;
     const bool floating = !screen && ((mod::Cfg()->GetBool("ui.lockpick_screen", true) && live == "s_PickLock") ||
-                                      (!opticHead && mod::Cfg()->GetBool("ui.optic_screen", true) && live == "s_OpticCable"));
+                                      (!opticHeadOn && mod::Cfg()->GetBool("ui.optic_screen", true) && opticState));
     if (floating != g_floatScreen.exchange(floating))
       LOG_I("camera", "%s", floating ? (live == "s_OpticCable" ? "optic cable: floating screen" : "lockpick: floating screen") : "floating screen closed");
     if (screen != g_screenContext.exchange(screen))
@@ -1544,7 +1721,9 @@ void ForceScreen(bool on) {
     g_opsatHudWas = HudState(g_lastController), g_opsatHudChanged = false, g_opsatAskedAt = GetTickCount();
     g_opsatGuiWas = GuiType(g_lastController), g_opsatGuiChanged = false;
     g_opsatViewWas = ActiveView(g_lastController), g_opsatView = -1;
+    g_opsatBase = g_hudDrawsUsual, g_opsatNow = std::max(0.0, g_hudDrawsUsual), g_opsatPeak = g_opsatNow, g_opsatLowTicks = 0;
   }
+  if (!on) g_opsatBase = -1, g_opsatLowTicks = 0;
   g_forceScreen = on;
 }
 bool ForcedScreen() { return g_forceScreen; }

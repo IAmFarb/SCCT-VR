@@ -422,9 +422,84 @@ bool ForceOutfit(uintptr_t pawn) {
     return false;
   }
   OutfitRec r;
-  if (!ReadOutfit(r) || ue::ObjPath(mesh) == r.mesh) return false;
+  if (!ReadOutfit(r)) return false;
+  static uintptr_t relinkedFor = 0;  // 9h: the Sam whose skeleton was built afresh here (a fresh level's swap counts).
   const uintptr_t levelInfo = g_of.level >= 0 ? ue::Read<uintptr_t>(pawn + g_of.level) : 0;
   const bool echelon = levelInfo && g_of.samMeshAlt >= 0 && ue::ObjName(ue::ObjClass(levelInfo)) == "EchelonLevelInfo";
+  if (ue::ObjPath(mesh) == r.mesh) {
+    // 9h (user's clips, 2026-12-08: "loading into a game ... the hands model being completely broken. Didn't happen when fresh
+    // loading a level, only when continuing game" - his hands small black shards): a loaded save already has him in level
+    // 1's mesh, so nothing more was done - but the save's skins needn't be level 1's (level 1's mesh through another
+    // outfit's materials is the black, blocky look 9b saw), nor the level's outfit fields (the game's own swap would put
+    // its outfit back). Both are put right here too; changed skins have his draws looked for again (true).
+    // 9h (user, after the skins fix: "using the continue button gave the same issue"; the log: no other skins - his mesh and
+    // skins were already level 1's): what a fresh level has and a loaded save doesn't is the swap itself - Actor.SetMesh
+    // builds his skeleton afresh, while a save brings back the one it stored (with whatever bone scales and turns the mod
+    // had on it). So once per Sam, a loaded save's mesh is swapped to another outfit and straight back, as a fresh level's
+    // is (body.outfit_relink_on_load).
+    const uintptr_t lvMesh = echelon && g_of.samMesh >= 0 ? ue::Read<uintptr_t>(levelInfo + g_of.samMesh) : 0;
+    const uintptr_t lvAlt = echelon ? ue::Read<uintptr_t>(levelInfo + g_of.samMeshAlt) : 0;
+    if (relinkedFor != pawn) {
+      relinkedFor = pawn;
+      const int32_t skinCount = g_of.skins >= 0 ? ue::Read<int32_t>(pawn + g_of.skins + 4) : -1;
+      LOG_I("body", "outfit on a loaded save: Sam wears %s (%d skin(s)); the level's SamMesh %s, SamMeshAlternate %s", ue::ObjPath(mesh).c_str(), skinCount,
+            lvMesh ? ue::ObjPath(lvMesh).c_str() : "none", lvAlt ? ue::ObjPath(lvAlt).c_str() : "none");
+      if (cfg->GetBool("body.outfit_relink_on_load", true) && g_of.link && g_of.linkMesh >= 0) {
+        uintptr_t other = lvMesh && lvMesh != mesh ? lvMesh : lvAlt && lvAlt != mesh ? lvAlt : 0;
+        if (!other) other = FindOrLoad(pawn, r.mesh == "ESam.SamB" ? "ESam.SamA" : "ESam.SamB", r.meshClass.empty() ? "SkeletalMesh" : r.meshClass);
+        auto link = [&](uintptr_t m) {
+          const uint16_t parmsSize = ue::Read<uint16_t>(g_of.link + 0x74);
+          std::vector<uint8_t> parms(std::max<uint16_t>(parmsSize, 32), 0);
+          memcpy(parms.data() + g_of.linkMesh, &m, sizeof m);
+          if (g_of.linkKeep >= 0) parms[g_of.linkKeep] = 1;
+          camera::CallFunction(pawn, g_of.link, parms.data());
+          return ue::Read<uintptr_t>(pawn + g_of.mesh) == m;
+        };
+        if (!other) {
+          LOG_W("body", "outfit on a loaded save: no other outfit to swap through - his stored skeleton kept");
+        } else {
+          const bool away = link(other), back = link(mesh);
+          LOG_I("body", "outfit on a loaded save: %s and back to %s by Actor.%s (%s, %s) - his skeleton built afresh", ue::ObjName(other).c_str(),
+                ue::ObjName(mesh).c_str(), g_of.linkName, away ? "taken" : "NOT taken", back ? "back on" : "NOT back on");
+          if (!back) link(mesh);
+          if (echelon && g_of.samMesh >= 0) *reinterpret_cast<uintptr_t*>(levelInfo + g_of.samMesh) = mesh;
+          if (echelon) *reinterpret_cast<uintptr_t*>(levelInfo + g_of.samMeshAlt) = mesh;
+          if (g_of.skins >= 0 && r.skins.empty()) *reinterpret_cast<int32_t*>(pawn + g_of.skins + 4) = 0;  // As a fresh level's.
+          return true;  // His draws looked for again as the rebuilt outfit's.
+        }
+      }
+    }
+    if (echelon && g_of.samMesh >= 0) *reinterpret_cast<uintptr_t*>(levelInfo + g_of.samMesh) = mesh;
+    if (echelon) *reinterpret_cast<uintptr_t*>(levelInfo + g_of.samMeshAlt) = mesh;
+    if (g_of.skins < 0) return false;
+    const uintptr_t data = ue::Read<uintptr_t>(pawn + g_of.skins);
+    int32_t* num = reinterpret_cast<int32_t*>(pawn + g_of.skins + 4);
+    std::vector<std::string> now;
+    for (int i = 0; data && i < *num && i < 16; ++i) {
+      const uintptr_t m = ue::Read<uintptr_t>(data + i * 4);
+      now.push_back(m ? ue::ObjPath(m) : std::string());
+    }
+    bool same = now.size() == r.skins.size();
+    for (size_t i = 0; same && i < now.size(); ++i) same = now[i] == r.skins[i].first;
+    static uintptr_t fixedFor = 0;  // Once per Sam: should the game set them back each tick, he isn't set up again forever.
+    if (same || fixedFor == pawn) return false;
+    fixedFor = pawn;
+    std::string listed;
+    for (const std::string& s : now) listed += (listed.empty() ? "" : ", ") + (s.empty() ? std::string("none") : s);
+    int skinsSet = 0;
+    if (r.skins.empty()) {
+      *num = 0;
+    } else {
+      for (int i = 0; data && i < *num && i < static_cast<int>(r.skins.size()); ++i) {
+        const uintptr_t m = r.skins[i].first.empty() ? 0 : FindOrLoad(pawn, r.skins[i].first, r.skins[i].second);
+        *reinterpret_cast<uintptr_t*>(data + i * 4) = m, ++skinsSet;
+      }
+      if (*num > static_cast<int32_t>(r.skins.size())) *num = static_cast<int32_t>(r.skins.size());
+    }
+    LOG_I("body", "Sam already wears level 1's outfit %s (a loaded save), but with %zu other skin(s) (%s): level 1's put back, %d of %zu", r.mesh.c_str(),
+          now.size(), listed.c_str(), skinsSet, r.skins.size());
+    return true;
+  }
   static const int offController = ue::OffsetOf("Pawn", "Controller");
   const uintptr_t controller = offController >= 0 ? ue::Read<uintptr_t>(pawn + offController) : 0;
   // The ways there are, tried in turn until one takes: 9c - Actor.SetMesh (this game's LinkMesh), keeping his animation;
@@ -495,6 +570,7 @@ bool ForceOutfit(uintptr_t pawn) {
   }
   LOG_I("body", "level 1's outfit %s %s Sam (was %s, by %s); skins %d of %zu", r.mesh.c_str(), linked ? "put on" : "NOT taken by", ue::ObjName(mesh).c_str(),
         by.c_str(), skinsSet, r.skins.size());
+  if (linked) relinkedFor = pawn;  // 9h: a fresh swap - nothing more to rebuild.
   return linked;
 }
 }  // namespace
@@ -1158,6 +1234,7 @@ void HandsTick(uintptr_t pawn) {
     // animation outlasted the 1 s before); once learnt it's kept (body.palm_learn_frames still frames).
     t.learnK = (!eevAt || GetTickCount() - eevAt > 3000) && g_controllerNow && comfort::LiveState(g_controllerNow) == "s_PlayerWalking";
     t.palmLearnFrames = static_cast<unsigned>(std::clamp(cfg->GetFloat("body.palm_learn_frames", 600), 30.0, 100000.0));
+    t.crouched = comfort::IsCrouched(pawn);  // 9h.
     const bool walking = g_controllerNow && comfort::LiveState(g_controllerNow) == "s_PlayerWalking";
     // 9b (user: "No more of this wishy washy hand model stuff"): his open hand is no longer re-learnt from his animation
     // as he walks (it changed level by level and over time); it's the one measured once, shaped by the editor's settings.

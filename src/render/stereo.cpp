@@ -14,6 +14,7 @@
 #include "core/ue_reflect.h"
 #include "diagnostics/crash.h"
 #include "diagnostics/log.h"
+#include "diagnostics/profiler.h"
 #include "input/xr_session.h"
 #include "interact/throwing.h"
 #include "sim/sim.h"
@@ -47,9 +48,13 @@ unsigned g_stereoFrames = 0;
 // One Draw pass, returning the device it is safe to capture from afterwards: the one the game
 // presented with during this very pass (BUG-008), or null if it didn't present (loading, device
 // re-creation), in which case nothing is captured this tick.
-IDirect3DDevice9* DrawPass(uintptr_t self, void* edx, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5) {
+IDirect3DDevice9* DrawPass(uintptr_t self, void* edx, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5,
+                           int phase = profiler::kOneView) {
   const unsigned before = render::PresentSerial();
-  g_origDraw(self, edx, a1, a2, a3, a4, a5);
+  {
+    const profiler::PhaseScope drawing(phase);
+    g_origDraw(self, edx, a1, a2, a3, a4, a5);
+  }
   return render::PresentSerial() != before ? render::CurrentDevice() : nullptr;
 }
 
@@ -61,11 +66,16 @@ void __fastcall HookDraw(uintptr_t self, void* edx, uintptr_t a1, uintptr_t a2, 
     ~InDraw() { xr::SetInDraw(false); }
   } inDraw;
   crash::Heartbeat();  // The freeze watchdog: a frame is under way.
+  profiler::OnGameThread();
+  const profiler::PhaseScope modWork(profiler::kMod);  // Back to "game tick" once Draw returns.
   throwing::BeforeDraw();  // 8k: a throw being set off drawn at the hand, not Sam's.
   sim::Update();     // Desktop simulator (sim.enabled): stands in for the headset.
   pointer::Frame();  // Every frame, even while menus pause the game.
   if (!xr::TickBegin()) {
-    g_origDraw(self, edx, a1, a2, a3, a4, a5);
+    {
+      const profiler::PhaseScope drawing(profiler::kOneView);
+      g_origDraw(self, edx, a1, a2, a3, a4, a5);
+    }
     vrmenu::Draw(nullptr);  // 9a: no headset frame - not shown (and the menu sounds aren't listened for).
     return;
   }
@@ -85,10 +95,10 @@ void __fastcall HookDraw(uintptr_t self, void* edx, uintptr_t a1, uintptr_t a2, 
     return;
   }
   xr::SetPass(0);
-  xr::CaptureEye(DrawPass(self, edx, a1, a2, a3, a4, a5), 0);
+  xr::CaptureEye(DrawPass(self, edx, a1, a2, a3, a4, a5, profiler::kLeftEye), 0);
   xr::SetPass(1);
   // Its Present (the left image) is skipped by OnPresent, but still counts as "presented".
-  xr::CaptureEye(DrawPass(self, edx, a1, a2, a3, a4, a5), 1);
+  xr::CaptureEye(DrawPass(self, edx, a1, a2, a3, a4, a5, profiler::kRightEye), 1);
   xr::SetPass(-1);
   xr::TickEnd(xr::FrameKind::Stereo);
   if (++g_stereoFrames == 1) LOG_I("stereo", "first stereo tick: Draw rendered twice (left, right), captured after each pass");

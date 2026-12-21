@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -632,6 +633,27 @@ void UpdateMagazine(GameGun& g, Gun gun, const Vec3& muzzleWorld, const Vec3& ba
   }
 }
 
+// The bone a gun hangs from on Sam (its holster): the one it was taken from this session, else the game's (seen in the
+// logs: the pistol tagF57Away, the rifle tagF2000Away). -1 if the name isn't in the game's name table.
+int HolsterBone(const GameGun& g) {
+  if (g.bone > 0) return g.bone;
+  const char* want = strcmp(g.cls, "EFn7") == 0 ? "tagF57Away" : strcmp(g.cls, "EF2000") == 0 ? "tagF2000Away" : nullptr;
+  if (!want) return -1;
+  static int found[2] = {-2, -2};
+  int& f = found[strcmp(g.cls, "EFn7") == 0 ? 0 : 1];
+  if (f == -2) {
+    f = -1;
+    for (int i = 0, n = ue::NameCount(); i < n; ++i)
+      if (ue::NameOf(i) == want) {
+        f = i;
+        break;
+      }
+  }
+  return f;
+}
+
+void SaveParts(const GameGun& g);     // 9g (below).
+void RestoreParts(const GameGun& g);  // 9g (below).
 uintptr_t FindGameGun(GameGun& g, uintptr_t pawn, uintptr_t level) {
   // 6g: a level reload frees the guns (the pawn can come back at the same address): checked every tick.
   if (g.pawn == pawn && g.level == level && StillOurs(g, pawn)) return g.actor;
@@ -640,9 +662,56 @@ uintptr_t FindGameGun(GameGun& g, uintptr_t pawn, uintptr_t level) {
   if (g.pawn == pawn && g.level == level && !g.actor && GetTickCount() - lastLook[slot] < 2000) return 0;  // Not on this Sam.
   lastLook[slot] = GetTickCount();
   g.actor = 0, g.pawn = pawn, g.level = level, g.out = false, g.kids.clear();
-  if (const uintptr_t cls = ue::FindObject(g.cls, "Class"))
+  const uintptr_t cls = ue::FindObject(g.cls, "Class");
+  if (cls)
     for (uintptr_t a : ue::FindInstancesOf(cls, 8))
       if (ue::IsLive(a) && ue::Read<uintptr_t>(a + g_off.base) == pawn) g.actor = a;
+  // 2026-12-08 (user's clip: after loading a save "the guns stay floating in the air and I can't pull them off my body";
+  // the log: "game gun EFn7: none on Sam" every 2 s): a save made with a gun taken off Sam (in a hand) keeps it off him -
+  // loaded, it hangs where it was with no Base, and nothing put it back. Sam's own gun (its Owner is Sam, in his level)
+  // is hung back on its holster bone, as the game has it at a level's start.
+  // 9f (the log after a load: still "none on Sam", nothing hung back - the gun's Owner wasn't Sam): these classes are
+  // Sam's own (their parts are FN57_SAM / FN2000_SAM), so a stranded one in his level is his whatever its Owner says -
+  // Sam, his controller or none first, then any; each one looked at is logged once a level.
+  if (!g.actor && cls) {
+    static const int offOwner = ue::OffsetOf("Actor", "Owner");
+    static const int offController = ue::OffsetOf("Pawn", "Controller");
+    const uintptr_t ctl = offController >= 0 ? ue::Read<uintptr_t>(pawn + offController) : 0;
+    uintptr_t pick = 0;
+    int pickRank = 99, candidates = 0;
+    static uintptr_t toldLevel[3] = {};
+    const bool tell = toldLevel[slot] != level;
+    toldLevel[slot] = level;
+    for (uintptr_t a : ue::FindInstancesOf(cls, 8)) {
+      if (!ue::IsLive(a)) continue;
+      const uintptr_t owner = offOwner >= 0 ? ue::Read<uintptr_t>(a + offOwner) : 0, base = ue::Read<uintptr_t>(a + g_off.base);
+      const bool here = g_off.level < 0 || ue::Read<uintptr_t>(a + g_off.level) == level;
+      if (tell)
+        LOG_I("weapons", "game gun %s: %s - owner %s, base %s, %s", g.cls, ue::ObjName(a).c_str(), owner ? ue::ObjName(owner).c_str() : "none",
+              base ? ue::ObjName(base).c_str() : "none", here ? "in Sam's level" : "another level");
+      if (!here || (base && base != pawn)) continue;  // On something else (a guard, a hand of his) - not stranded.
+      const int rank = owner == pawn ? 0 : owner == ctl || !owner ? 1 : 2;
+      ++candidates;
+      if (rank < pickRank) pick = a, pickRank = rank;
+    }
+    if (pickRank == 2 && candidates > 1) pick = 0;  // Owned by someone else and not the only one: not taken.
+    const int bone = pick ? HolsterBone(g) : -1;
+    if (const uintptr_t a = bone >= 0 ? pick : 0) {
+      struct {
+        uintptr_t attachment;
+        int32_t bone, dummy, channel, daSource, daTarget, daTransition;
+        float relPos[3];
+        int32_t relRot[3];
+        uint32_t ret;
+      } p{a, bone, 0, 0, 0, 0, 0, {0, 0, 0}, {0, 0, 0}, 0};
+      camera::CallFunction(pawn, g_off.attach, &p);
+      SetActorHidden(a, false);
+      const bool on = ue::Read<uintptr_t>(a + g_off.base) == pawn;
+      LOG_I("weapons", "game gun %s: %s was off Sam (a loaded save) - hung back on %s: %s", g.cls, ue::ObjName(a).c_str(),
+            ue::NameOf(bone).c_str(), on ? "on him now" : "still off him");
+      if (on) g.actor = a, RestoreParts(g);  // 9g: its parts too.
+    }
+  }
   LOG_I("weapons", "game gun %s: %s", g.cls, g.actor ? ue::ObjName(g.actor).c_str() : "none on Sam");
   return g.actor;
 }
@@ -674,6 +743,102 @@ void RecordKids(GameGun& g) {
     names += " " + ue::ObjName(c.actor) + "(" + (m ? ue::ObjName(m) : std::string("-")) + (hid ? ", hidden" : "") + ")";
   }
   LOG_I("weapons", "%s attachments:%s", ue::ObjName(g.actor).c_str(), names.empty() ? " none" : names.c_str());
+  if (!g.kids.empty()) SaveParts(g);  // 9g: for putting them back after a load.
+}
+
+// 9g (user's clip: after loading a save the guns were back on Sam "but the models are broken, they're missing part of the
+// gun"; the log: "EFn attachments: none"): a gun's parts (magazine, slide, sights, stock, grip - EWeaponAttachment actors
+// based on the gun, a static mesh) come out of a load based on nothing, left where they were. Where each one sits on its
+// gun is measured whenever a level starts normally (RecordKids) and saved per gun and part (gun_parts.txt); after a load
+// each stranded part of the gun (its Weapon, or Owner, the gun) is put there again and based on the gun.
+struct PartPlace {
+  std::string mesh;
+  Vec3 rel, ax[3];
+};
+std::unordered_map<std::string, std::vector<PartPlace>> g_partPlaces;  // By gun class.
+bool g_partsLoaded = false;
+std::wstring PartsFile() { return mod::DataDir() + L"\\gun_parts.txt"; }
+std::string MeshOf(uintptr_t a) {
+  static const int staticMesh = ue::OffsetOf("Actor", "StaticMesh");
+  const uintptr_t m = staticMesh >= 0 ? ue::Read<uintptr_t>(a + staticMesh) : 0;
+  return m ? ue::ObjName(m) : std::string();
+}
+void LoadParts() {
+  if (g_partsLoaded) return;
+  g_partsLoaded = true;
+  std::ifstream f(PartsFile());
+  std::string cls;
+  PartPlace p;
+  while (f >> cls >> p.mesh >> p.rel.x >> p.rel.y >> p.rel.z >> p.ax[0].x >> p.ax[0].y >> p.ax[0].z >> p.ax[1].x >> p.ax[1].y >> p.ax[1].z >>
+         p.ax[2].x >> p.ax[2].y >> p.ax[2].z)
+    g_partPlaces[cls].push_back(p);
+}
+void SaveParts(const GameGun& g) {
+  LoadParts();
+  std::vector<PartPlace>& list = g_partPlaces[g.cls];
+  std::vector<PartPlace> fresh;
+  for (const Child& c : g.kids) {
+    const std::string mesh = MeshOf(c.actor);
+    if (!mesh.empty()) fresh.push_back({mesh, c.rel, {c.ax[0], c.ax[1], c.ax[2]}});
+  }
+  if (fresh.empty()) return;
+  list = fresh;
+  std::ofstream f(PartsFile(), std::ios::trunc);
+  f.precision(6);
+  for (const auto& [cls, places] : g_partPlaces)
+    for (const PartPlace& p : places)
+      f << cls << ' ' << p.mesh << ' ' << p.rel.x << ' ' << p.rel.y << ' ' << p.rel.z << ' ' << p.ax[0].x << ' ' << p.ax[0].y << ' ' << p.ax[0].z << ' '
+        << p.ax[1].x << ' ' << p.ax[1].y << ' ' << p.ax[1].z << ' ' << p.ax[2].x << ' ' << p.ax[2].y << ' ' << p.ax[2].z << '\n';
+}
+bool IsWeaponPart(uintptr_t o) {
+  uintptr_t c = ue::ObjClass(o);
+  for (int i = 0; c && i < 32; ++i, c = ue::Read<uintptr_t>(c + 0x28))
+    if (ue::ObjName(c) == "EWeaponAttachment") return true;
+  return false;
+}
+void RestoreParts(const GameGun& g) {
+  LoadParts();
+  static const int offWeapon = ue::OffsetOf("EWeaponAttachment", "Weapon"), offOwner = ue::OffsetOf("Actor", "Owner");
+  static const uintptr_t setBase = ue::FindObject("SetBase", "Function", "Actor");
+  const auto it = g_partPlaces.find(g.cls);
+  Vec3 gx[3];
+  int32_t gr[3];
+  ReadRot(g.actor, gr), RotAxes(gr, gx);
+  const Vec3 gl = ReadVec(g.actor, g_off.location);
+  std::string done, missing;
+  for (int i = 0, n = ue::ObjectCount(); i < n; ++i) {
+    const uintptr_t o = ue::ObjectAt(i);
+    if (!o || o == g.actor || ue::Read<uintptr_t>(o + g_off.base) == g.actor || !IsWeaponPart(o)) continue;
+    const bool ours = (offWeapon >= 0 && ue::Read<uintptr_t>(o + offWeapon) == g.actor) || (offOwner >= 0 && ue::Read<uintptr_t>(o + offOwner) == g.actor);
+    if (!ours || !ue::IsLive(o)) continue;
+    const std::string mesh = MeshOf(o);
+    const PartPlace* place = nullptr;
+    if (it != g_partPlaces.end())
+      for (const PartPlace& p : it->second)
+        if (p.mesh == mesh) place = &p;
+    if (!place) {
+      missing += " " + ue::ObjName(o) + "(" + (mesh.empty() ? "-" : mesh) + ")";
+      continue;
+    }
+    const Vec3 w = Add(gl, Add(Mul(gx[0], place->rel.x), Add(Mul(gx[1], place->rel.y), Mul(gx[2], place->rel.z))));
+    Vec3 ax[3];
+    for (int a = 0; a < 3; ++a) ax[a] = Add(Mul(gx[0], place->ax[a].x), Add(Mul(gx[1], place->ax[a].y), Mul(gx[2], place->ax[a].z)));
+    int32_t rot[3];
+    AxesRot(ax, rot);
+    MoveActor(o, w);
+    WriteRot(o, rot);
+    if (setBase) {
+      struct {
+        uintptr_t base;
+        float floor[3];
+        uint8_t pad[16];
+      } p{g.actor, {0, 0, 0}, {}};
+      camera::CallFunction(o, setBase, &p);
+    }
+    done += " " + ue::ObjName(o) + "(" + mesh + (ue::Read<uintptr_t>(o + g_off.base) == g.actor ? "" : ", NOT based") + ")";
+  }
+  LOG_I("weapons", "%s parts after a load: put back%s; no place saved for%s", ue::ObjName(g.actor).c_str(), done.empty() ? " none" : done.c_str(),
+        missing.empty() ? " none" : missing.c_str());
 }
 
 void Detach(GameGun& g) {

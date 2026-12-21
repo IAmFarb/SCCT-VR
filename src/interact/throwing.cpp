@@ -87,6 +87,9 @@ struct Flight {  // A throw set off: waiting for the game to let go of the item,
   int32_t viewTurn = 0;            // 8h: the yaw change the throw needed, taken out of the view meanwhile.
   Quat q{0, 0, 0, 1};              // 8i: where the hand let go of it (tracking space): held there until it flies.
   Vec3 t{};
+  int hand = -1;                   // 9g: the hand that let go (a throw the game didn't take goes back to it).
+  bool gadget = false;             // 9g: a grenade or flare (an inventory gadget), not a picked-up thing.
+  bool altTried = false;           // 9g: the game's AltFire tried after its Fire didn't throw the gadget.
 } g_flight;
 int32_t g_heldYaw = 0;  // 8p: the view's yaw held a moment after a throw (HeldViewYaw).
 DWORD g_holdUntil = 0;
@@ -318,6 +321,60 @@ bool GameThrow(uintptr_t item, const Vec3& v) {
   return camera::CallFunction(item, fn, parms);
 }
 
+// 9g (user: "let me just pluck it off my chest ... give it the same physics throwable cans and bottles have"): a grenade or
+// flare is thrown like a bottle - by its own Throw(Thrower, ThrowVelocity), the one its class (or the state it's in)
+// gives it, found by name as the game's own call would (an override in the gadget's classes runs, not only
+// EGameplayObject's). False when there's none to call.
+bool GadgetThrow(uintptr_t item, const Vec3& v, const char*& which) {
+  struct Fn {
+    uintptr_t fn, outer;
+    int thrower, vel;
+  };
+  static std::vector<Fn> fns;
+  static bool listed = false;
+  if (!listed) {
+    listed = true;
+    std::vector<uintptr_t> found;
+    for (int i = 0, n = ue::ObjectCount(); i < n; ++i)
+      if (const uintptr_t o = ue::ObjectAt(i); o && ue::ObjName(o) == "Throw" && ue::ObjName(ue::ObjClass(o)) == "Function") found.push_back(o);
+    for (const uintptr_t f : found) fns.push_back({f, ue::ObjOuter(f), -1, -1});
+    for (int i = 0, n = ue::ObjectCount(); i < n; ++i) {
+      const uintptr_t p = ue::ObjectAt(i);
+      if (!p) continue;
+      for (Fn& f : fns)
+        if (ue::ObjOuter(p) == f.fn) {
+          const std::string name = ue::ObjName(p);
+          if (name == "Thrower") f.thrower = ue::PropertyOffset(p);
+          else if (name == "ThrowVelocity") f.vel = ue::PropertyOffset(p);
+        }
+    }
+    std::string names;
+    for (const Fn& f : fns) names += " " + ue::ObjName(f.outer) + "(" + std::to_string(f.thrower) + "," + std::to_string(f.vel) + ")";
+    LOG_I("throw", "Throw functions in the game:%s", names.empty() ? " none" : names.c_str());
+  }
+  // The item's script state (UObject::StateFrame +0xC -> StateNode +0x1C, as for the controller's) first, then its classes.
+  const uintptr_t frame = ue::Read<uintptr_t>(item + 0xC);
+  const uintptr_t state = frame ? ue::Read<uintptr_t>(frame + 0x1C) : 0;
+  const Fn* pick = nullptr;
+  for (const Fn& f : fns)
+    if (state && f.outer == state) pick = &f;
+  int depth = 0;
+  for (uintptr_t c = ue::ObjClass(item); !pick && c && depth < 32; c = ue::Read<uintptr_t>(c + 0x28), ++depth)
+    for (const Fn& f : fns)
+      if (f.outer == c) pick = &f;
+  if (!pick || pick->vel < 0 || pick->vel > 48 || pick->thrower > 56) return false;
+  static std::string named;
+  named = ue::ObjName(pick->outer);
+  which = named.c_str();
+  const uintptr_t controller = camera::LastController();
+  const uintptr_t sam = controller && ue::IsLive(controller) && g_off.pawn >= 0 ? ue::Read<uintptr_t>(controller + g_off.pawn) : 0;
+  alignas(8) uint8_t parms[64] = {};
+  if (pick->thrower >= 0) memcpy(parms + pick->thrower, &sam, sizeof sam);
+  const float f[3] = {float(v.x), float(v.y), float(v.z)};
+  memcpy(parms + pick->vel, f, sizeof f);
+  return camera::CallFunction(item, pick->fn, parms);
+}
+
 void OwnTick(const bool grips[2]) {
   for (int k = 0; k < 2; ++k) {
     Own& o = g_own[k];
@@ -410,6 +467,8 @@ struct GadgetOffsets {
   uintptr_t change = 0;
 } g_gad;
 int g_beltHand = -1;   // A hand that just reached into the pouch (its grip is the gadget's while the game hands it over).
+uintptr_t g_thrownItem = 0;  // 9g: the gadget last thrown by its own Throw (not taken off the chest while it flies).
+DWORD g_thrownAt = 0;
 int g_lastKind = -1;   // The kind used last (taken again first).
 std::atomic<int> g_kinds{0};  // Kinds he carries now (the pouch is drawn while there are any).
 void ResolveGadgets() {
@@ -496,7 +555,19 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], bool adjustHeld, bo
       const xr::HeadPose& head = xr::Head();
       if (!head.valid) continue;
       const Vec3 r = gestures::HeadRelative(head.orientation, head.position, gp.position);
-      if (!(r.x < -0.02 && r.x > -0.30 && r.y > -0.55 && r.y < -0.15 && r.z > -0.28 && r.z < 0.14)) continue;
+      const auto atLeftBreast = [](const Vec3& v) { return v.x < -0.02 && v.x > -0.30 && v.y > -0.55 && v.y < -0.15 && v.z > -0.28 && v.z < 0.14; };
+      // 9g (user: "I'm not able to pull the flash bang off my chest"): the head frame moves the spot with the head - looking
+      // down at the chest swung it forward, away from the chest. The same spot in the head's level frame (its yaw only)
+      // counts too.
+      const Vec3 f = xrmath::Rotate(head.orientation, Vec3{0, 0, -1});
+      const double yawDeg = std::atan2(-f.x, -f.z) * 180.0 / 3.14159265358979;
+      const Vec3 lv = xrmath::Rotate(xrmath::Conjugate(AxisQuat({0, 1, 0}, yawDeg)), xrmath::Sub(gp.position, head.position));
+      if (!atLeftBreast(r) && !atLeftBreast(lv)) {
+        if (lv.y < -0.05 && lv.y > -0.75 && lv.x > -0.45 && lv.x < 0.0 && lv.z > -0.45 && lv.z < 0.3)  // Near it: why not.
+          LOG_I("throw", "%s grip near the gadget spot but outside it: head frame (%.2f, %.2f, %.2f), level (%.2f, %.2f, %.2f) m",
+                k == input::kLeft ? "left" : "right", r.x, r.y, r.z, lv.x, lv.y, lv.z);
+        continue;
+      }
     }
     if (!Throwables(pawn, gadgets)) {
       xr::Pulse(k, 0.15f, 0.03f);
@@ -508,6 +579,12 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], bool adjustHeld, bo
       if (gadgets[i]) kind = i;
     const uintptr_t item = gadgets[kind];
     g_lastKind = kind;
+    if (item == g_thrownItem && GetTickCount() - g_thrownAt < 5000) {  // 9g: that one's still in the air (or just landed).
+      xr::Pulse(k, 0.15f, 0.03f);
+      LOG_I("throw", "%s hand reached for a gadget: %s was just thrown (its next one isn't ready)", k == input::kLeft ? "left" : "right",
+            ue::ObjName(item).c_str());
+      continue;
+    }
     xr::Pulse(k, 0.5f, 0.05f);
     if (handItem == item) {  // Already in his hand (the game kept the next one there): this hand holds it.
       g_item = item, g_hand = k, g_detached = false, g_gripWas = false, g_sampleCount = 0, g_freeze = {};
@@ -568,11 +645,30 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], bool adjustHeld, bo
       memcpy(reinterpret_cast<void*>(controller + g_off.rotation), g_flight.viewWas, 12);
       g_heldYaw = g_flight.viewWas[1], g_holdUntil = GetTickCount() + 300;  // 8p: the game's camera may take a tick to come back.
     };
-    if (!ue::IsLive(g_flight.item) || GetTickCount() - g_flight.since > 1000) {
-      LOG_I("throw", "the game didn't throw %s (no flight within 1 s)", ue::IsLive(g_flight.item) ? ue::ObjName(g_flight.item).c_str() : "-");
+    const DWORD waited = GetTickCount() - g_flight.since;
+    if (!ue::IsLive(g_flight.item) || waited > (g_flight.gadget ? 1500u : 1000u)) {
+      LOG_I("throw", "the game didn't throw %s (no flight within %.1f s)", ue::IsLive(g_flight.item) ? ue::ObjName(g_flight.item).c_str() : "-",
+            g_flight.gadget ? 1.5 : 1.0);
       restore();
+      // 9g (user: "when I threw it the thing froze in air and wouldn't move at all"): a gadget the game didn't throw was left
+      // where the hand let go of it. It's still his hand item: back to the hand that held it (grip to hold it again).
+      const uintptr_t was = g_flight.item;
+      const int hand = g_flight.hand;
       g_flight = {};
+      if (hand >= 0 && ue::IsLive(was) && handItem == was && !g_item) {
+        g_item = was, g_hand = hand, g_detached = false, g_gripWas = false, g_sampleCount = 0, g_freeze = {};
+        xr::Pulse(hand, 0.3f, 0.05f);
+        LOG_I("throw", "%s back to the %s hand (grip to hold it again)", ue::ObjName(was).c_str(), hand == input::kLeft ? "left" : "right");
+      }
     } else {
+      if (g_flight.gadget && !g_flight.altTried && waited > 350 &&
+          (g_off.physics < 0 || ue::Read<uint8_t>(g_flight.item + g_off.physics) == g_flight.physicsWas)) {
+        // 9g (the log: Fire with a flashbang in hand - no throw, no state change, twice): the game's own hints throw gadgets
+        // with its secondary fire. So AltFire once, when Fire hasn't thrown it within 0.35 s.
+        g_flight.altTried = true;
+        buttons::Tap("alt_fire");
+        LOG_I("throw", "%s: Fire didn't throw it - AltFire tried", ue::ObjName(g_flight.item).c_str());
+      }
       memcpy(reinterpret_cast<void*>(controller + g_off.rotation), g_flight.aim, 12);
       const uint8_t phys = g_off.physics >= 0 ? ue::Read<uint8_t>(g_flight.item + g_off.physics) : 0;
       if (phys != g_flight.physicsWas && phys != 0) {
@@ -613,8 +709,33 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], bool adjustHeld, bo
     g_item = 0, g_hand = -1, g_freeze = {};
     return;
   }
+  // 9g (user: "when I selected it it floated around me and I was only able to grab it with my left hand"): one picked in the
+  // game's menu went to the off hand, and until that hand gripped it the game kept it on Sam's hidden hand (floating about).
+  // Until it's first held, either free hand's grip takes it, and it sits in the hand it went to meanwhile.
+  const bool neverHeld = !g_gripWas && g_sampleCount == 0;
+  if (neverHeld && !grips[g_hand]) {
+    const int other = 1 - g_hand;
+    if (grips[other] && weapons::Held(other) == weapons::kNone && !weapons::Holding(other) && !g_own[other].item) {
+      g_hand = other;
+      LOG_I("throw", "%s: the %s hand takes it", ue::ObjName(g_item).c_str(), other == input::kLeft ? "left" : "right");
+    }
+  }
   const bool grip = grips[g_hand];
   const xr::HeadPose& gp = xr::Hand(g_hand).grip;
+  if (neverHeld && !grip && gp.valid && !g_freeze.on) {
+    const bool attached = g_off.base >= 0 && ue::Read<uintptr_t>(g_item + g_off.base) != 0;
+    if ((!g_detached || attached) && g_off.detach) {
+      struct {
+        uintptr_t attachment;
+        uint32_t ret;
+      } p{g_item, 0};
+      camera::CallFunction(pawn, g_off.detach, &p);
+      g_detached = true;
+    }
+    const InHand h = PlaceInHand(g_hand);
+    g_itemQ = xrmath::Mul(gp.orientation, h.q), g_itemT = Plus(gp.position, xrmath::Rotate(gp.orientation, h.t));
+    Place(g_item, g_itemQ, g_itemT);
+  }
   if (grip && gp.valid) {
     // 8f: the game can put it back on Sam's animated hand (its Base set again), so it jumped between his hand and
     // yours - taken off again whenever that happens.
@@ -670,8 +791,47 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], bool adjustHeld, bo
     const Vec3 v = xrmath::Scale(ThrowVelocity(), cfg->GetFloat("input.throw_speed_scale", 2.2));
     const double speed = xrmath::Length(v);
     const Vec3 dir = speed > 1 ? xrmath::Scale(v, 1.0 / speed) : Vec3{0, 0, -1};
+    // 9g (user: "give it the same physics throwable cans and bottles have"): a grenade or flare flies by its own Throw from
+    // the hand, as a bottle does - no Fire, no wait on Sam's throwing animation. (Fire/AltFire below if it has none.)
+    if (ThrowableKind(g_item) >= 0 && cfg->GetBool("input.gadget_own_throw", true)) {
+      const uintptr_t item = g_item;
+      const int32_t qWas = g_gad.quantity >= 0 ? ue::Read<int32_t>(item + g_gad.quantity) : -1;
+      const bool attached = g_off.base >= 0 && ue::Read<uintptr_t>(item + g_off.base) != 0;
+      if (attached && g_off.detach) {
+        struct {
+          uintptr_t attachment;
+          uint32_t ret;
+        } p{item, 0};
+        camera::CallFunction(pawn, g_off.detach, &p);
+      }
+      camera::Unfollow(item);
+      const bool collided = ActorCollides(item);
+      const uint8_t physWas = g_off.physics >= 0 ? ue::Read<uint8_t>(item + g_off.physics) : 0;
+      if (!collided) SetActorCollision(item, true);  // Hits walls and the floor in flight (the engine's own switch).
+      SetPhysics(item, 2);
+      if (g_off.velocity >= 0) WriteVec(item, g_off.velocity, v);
+      const char* which = "";
+      if (GadgetThrow(item, v, which)) {
+        if (g_off.velocity >= 0 && xrmath::Length(ReadVec(item, g_off.velocity)) < 1) WriteVec(item, g_off.velocity, v);
+        g_trace = {item}, g_trace.after = 0;  // Its first ticks of flight logged.
+        xr::Pulse(g_hand, 0.5f, 0.06f);
+        LOG_I("throw", "%s thrown from the %s hand at %.0f units/s by %s.Throw (collision was %s; quantity %d -> %d, hand item now %s)",
+              ue::ObjName(item).c_str(), g_hand == input::kLeft ? "left" : "right", speed, which, collided ? "on" : "off", qWas,
+              g_gad.quantity >= 0 ? ue::Read<int32_t>(item + g_gad.quantity) : -1,
+              ue::Read<uintptr_t>(pawn + g_off.handItem) ? ue::ObjName(ue::Read<uintptr_t>(pawn + g_off.handItem)).c_str() : "none");
+        g_lastItem = item;  // Not taken again as a new hand item while it's still his.
+        g_thrownItem = item, g_thrownAt = GetTickCount();
+        g_item = 0, g_hand = -1;
+        g_gripWas = grip;
+        return;
+      }
+      LOG_I("throw", "%s has no Throw of its own to call: the game's Fire instead", ue::ObjName(item).c_str());
+      SetPhysics(item, physWas);
+      if (!collided) SetActorCollision(item, false);
+    }
     g_flight = {};
     g_flight.item = g_item, g_flight.since = GetTickCount(), g_flight.vel = v;
+    g_flight.hand = g_hand, g_flight.gadget = ThrowableKind(g_item) >= 0;
     g_trace = {g_item};
     g_flight.from = ReadVec(g_item, g_off.location);
     g_flight.q = g_itemQ, g_flight.t = g_itemT;

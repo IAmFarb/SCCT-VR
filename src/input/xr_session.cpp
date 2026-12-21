@@ -35,6 +35,7 @@
 #include "debug/debug_menu.h"
 #include "diagnostics/crash.h"
 #include "diagnostics/log.h"
+#include "diagnostics/profiler.h"
 #include "sim/sim.h"
 
 namespace scctvr::render {
@@ -53,6 +54,7 @@ void FrameOutsideDraw();  // 8j/8k: for frames presented outside Draw (videos), 
 namespace scctvr::xr {
 namespace {
 bool g_frameExt = false;  // 8g: XR_VALVE_frame_controller_interaction enabled (CreateInstance).
+bool g_refreshExt = false;  // XR_FB_display_refresh_rate enabled (CreateInstance; RequestRefreshRate).
 
 // --- Runtime functions, loaded through xrGetInstanceProcAddr after direct loader negotiation
 // (same path the Stage 0 probe proved; no loader DLL shipped).
@@ -203,20 +205,34 @@ bool CreateInstance() {
   // button to no one. With the Frame's own profile (XR_VALVE_frame_controller_interaction, when the runtime has it and
   // input.native_frame_profile is on) its buttons are bound the way SteamVR remaps Touch (Valve's docs: X = d-pad down,
   // Y = d-pad left/up/right, A = A, B = X/Y/B, left Menu = View) plus the right Menu.
-  const char* exts[2] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME, "XR_VALVE_frame_controller_interaction"};
+  const char* exts[3] = {XR_KHR_D3D11_ENABLE_EXTENSION_NAME};
   uint32_t extCount = 1;
-  if (mod::Cfg()->GetBool("input.native_frame_profile", true)) {
+  // 2026-12-08 (user: frame rate drops; SteamVR set to 120 Hz, the game can't hold 8.3 ms frames, the headset flips
+  // 120/60): XR_FB_display_refresh_rate, when the runtime offers it, lets the game ask for its own rate (vr.headset_hz).
+  bool offersFrame = false;
+  {
     PFN_xrEnumerateInstanceExtensionProperties enumExt = nullptr;
     gipa(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", reinterpret_cast<PFN_xrVoidFunction*>(&enumExt));
     uint32_t n = 0;
     if (enumExt && XR_SUCCEEDED(enumExt(nullptr, 0, &n, nullptr)) && n) {
       std::vector<XrExtensionProperties> props(n, {XR_TYPE_EXTENSION_PROPERTIES});
-      if (XR_SUCCEEDED(enumExt(nullptr, n, &n, props.data())))
-        for (const auto& p : props)
-          if (strcmp(p.extensionName, exts[1]) == 0) g_frameExt = true, extCount = 2;
+      if (XR_SUCCEEDED(enumExt(nullptr, n, &n, props.data()))) {
+        std::string all;
+        for (const auto& p : props) {
+          if (strcmp(p.extensionName, "XR_VALVE_frame_controller_interaction") == 0) offersFrame = true;
+          if (strcmp(p.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) == 0) g_refreshExt = true;
+          all += all.empty() ? "" : " ", all += p.extensionName;
+        }
+        LOG_I("xr", "runtime extensions: %s", all.c_str());
+      }
     }
+  }
+  if (mod::Cfg()->GetBool("input.native_frame_profile", true)) {
+    if (offersFrame) g_frameExt = true, exts[extCount++] = "XR_VALVE_frame_controller_interaction";
     LOG_I("xr", "Steam Frame controller profile: %s", g_frameExt ? "available (its own buttons bound)" : "not offered by the runtime");
   }
+  if (g_refreshExt) exts[extCount++] = XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME;
+  LOG_I("xr", "choosing the headset's refresh rate: %s", g_refreshExt ? "offered by the runtime" : "not offered by the runtime");
   XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
   strcpy_s(ci.applicationInfo.applicationName, "SCCT-VR");
   ci.applicationInfo.applicationVersion = 2;
@@ -498,6 +514,8 @@ struct HudRegion {
   Chain chain;
   bool staged = false, ready = false, failed = false, uploaded = false;
   std::vector<uint8_t> px;
+  std::vector<uint8_t> lastRaw;  // The pixels last uploaded, as read back (unchanged: no new upload).
+  int lastBackA = -1, lastSwizzle = -1;
   double aspect = 2;  // Width / height of the piece on the screen.
 };
 HudRegion g_hudR[4];  // 8c: 0 the meters, 1 the quick inventory, 2 the interaction menu (wrist::Mode); 8g: 3 the health bar (right wrist).
@@ -638,13 +656,24 @@ bool UploadHud(int i) {
     // 8c: the HUD texture's alpha isn't the HUD's (the game writes colour over black, alpha left 0), so the watch goes by
     // brightness: lit HUD shows solid, the dark rest is a dark backing (hud.backing_alpha) so it reads as a screen.
     const uint8_t backA = static_cast<uint8_t>(std::clamp(mod::Cfg()->GetFloat("hud.backing_alpha", 190), 0.0, 255.0));
-    int brightest = 0;
-    for (size_t p = 0; p + 3 < px.size(); p += 4) {
-      const int lum = std::max({px[p], px[p + 1], px[p + 2]});
-      brightest = std::max(brightest, lum);
-      for (int c = 0; c < 3; ++c) px[p + c] = std::max<uint8_t>(px[p + c], 10);
-      px[p + 3] = static_cast<uint8_t>(std::max<int>(backA, std::min(255, lum * 3)));
-      if (g_swizzle) std::swap(px[p], px[p + 2]);
+    // 2026-12-08 (frame rate at 120 Hz): the same pixels as last time (a still meter, an unchanged menu) aren't converted
+    // or uploaded again; the conversion goes through tables (the same values as the per-pixel max/min it replaces).
+    if (r.uploaded && backA == r.lastBackA && int(g_swizzle) == r.lastSwizzle && px == r.lastRaw) return true;
+    r.lastRaw = px, r.lastBackA = backA, r.lastSwizzle = g_swizzle;
+    static uint8_t alphaOf[256], floorOf[256];
+    static int tableBackA = -1;
+    if (tableBackA != backA) {
+      for (int v = 0; v < 256; ++v)
+        alphaOf[v] = static_cast<uint8_t>(std::max<int>(backA, std::min(255, v * 3))), floorOf[v] = static_cast<uint8_t>(std::max(v, 10));
+      tableBackA = backA;
+    }
+    uint8_t brightest = 0;
+    uint8_t* q = px.data();
+    for (uint8_t* end = q + (px.size() & ~size_t(3)); q != end; q += 4) {
+      const uint8_t b0 = q[0], b1 = q[1], b2 = q[2];
+      const uint8_t lum = std::max(b0, std::max(b1, b2));
+      if (lum > brightest) brightest = lum;
+      q[0] = floorOf[g_swizzle ? b2 : b0], q[1] = floorOf[b1], q[2] = floorOf[g_swizzle ? b0 : b2], q[3] = alphaOf[lum];
     }
     static DWORD lastLog[4] = {0, 0, 0, 0};
     if (GetTickCount() - lastLog[i] > 10000) lastLog[i] = GetTickCount(), LOG_I("hud", "wrist piece %d: brightest %d of 255 (0 = nothing drawn there)", i, brightest);
@@ -680,6 +709,58 @@ double NowMs() {
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
   return double(t.QuadPart) * 1000.0 / g_copyStats.freq.QuadPart;
+}
+
+// 9h (user's clip, 2026-12-08: "the right eye is still jittering"; measured in it: the left picture moved a steady 17 px a
+// recorded frame while the head turned, the right 17, 9, 25, 17, 9, 25 - every third frame the whole right picture a
+// headset frame behind, though both eyes were drawn from the same pose): the eye copies and gloves were queued on the D3D11
+// context and never flushed, and the right eye's, the last queued before xrEndFrame, could still be unrun when the
+// compositor took the image - it showed the eye's previous one. Each eye's work is now flushed with a marker after it, and
+// xrEndFrame waits (up to vr.eye_copy_wait_ms) until both markers are passed; how often one wasn't is logged.
+ID3D11Query* g_eyeCopyDone[2] = {nullptr, nullptr};
+bool g_eyeCopyIssued[2] = {false, false};
+struct HandOverStats {
+  unsigned frames = 0, late = 0, gaveUp = 0;
+  double waitMs = 0, maxMs = 0;
+  DWORD since = 0;
+} g_handOver;
+void MarkEyeCopied(int eye) {
+  if (!g_d3d11 || !g_ctx) return;
+  if (!g_eyeCopyDone[eye]) {
+    D3D11_QUERY_DESC qd{D3D11_QUERY_EVENT, 0};
+    if (FAILED(g_d3d11->CreateQuery(&qd, &g_eyeCopyDone[eye]))) return g_ctx->Flush();
+  }
+  g_ctx->End(g_eyeCopyDone[eye]);
+  g_ctx->Flush();
+  g_eyeCopyIssued[eye] = true;
+}
+void WaitEyeCopies() {
+  if (!g_ctx || !(g_eyeCopyIssued[0] || g_eyeCopyIssued[1])) return;
+  const double cap = std::clamp(static_cast<double>(mod::Cfg()->GetFloat("vr.eye_copy_wait_ms", 3)), 0.0, 10.0);
+  const double t0 = NowMs();
+  bool late = false, gaveUp = false;
+  for (int eye = 0; eye < 2; ++eye) {
+    if (!g_eyeCopyIssued[eye]) continue;
+    g_eyeCopyIssued[eye] = false;
+    BOOL done = FALSE;
+    while (g_ctx->GetData(g_eyeCopyDone[eye], &done, sizeof done, 0) == S_FALSE) {
+      late = true;
+      if (NowMs() - t0 >= cap) {
+        gaveUp = true;
+        break;
+      }
+      YieldProcessor();
+    }
+  }
+  const double ms = NowMs() - t0;
+  ++g_handOver.frames, g_handOver.late += late, g_handOver.gaveUp += gaveUp, g_handOver.waitMs += ms, g_handOver.maxMs = std::max(g_handOver.maxMs, ms);
+  if (!g_handOver.since) g_handOver.since = GetTickCount();
+  if (GetTickCount() - g_handOver.since > 10000) {
+    LOG_I("perf", "eye copies at the hand-over to the headset: %u of %u frames still copying (%u past the %.1f ms wait), wait %.2f ms avg, %.2f max",
+          g_handOver.late, g_handOver.frames, g_handOver.gaveUp, cap, g_handOver.waitMs / g_handOver.frames, g_handOver.maxMs);
+    g_handOver = {};
+    g_handOver.since = GetTickCount();
+  }
 }
 
 // Reads eye `eye`'s staged image back and uploads it into its swapchain (gloves drawn in for a stereo pass).
@@ -724,6 +805,7 @@ bool FinishEyeShared(IDirect3DDevice9* dev, int eye) {
     g_copyStats = {g_copyStats.freq};
     g_copyStats.since = GetTickCount();
   }
+  MarkEyeCopied(eye);  // 9h.
   XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
   xrReleaseSwapchainImage(c.handle, &ri);
   return true;
@@ -786,6 +868,7 @@ bool FinishEye(IDirect3DDevice9* dev, int eye) {
       g_copyStats = {g_copyStats.freq};
       g_copyStats.since = GetTickCount();
     }
+    MarkEyeCopied(eye);  // 9h.
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     xrReleaseSwapchainImage(c.handle, &ri);
   }
@@ -981,6 +1064,13 @@ void SyncControls() {
     c.primary = b(g_aPrimary);
     c.secondary = b(g_aSecondary);
     c.menu = b(g_aMenu);
+    {  // 9f (user: "the hug walls button got disabled"; no X press in any snapshot below): every face-button change, at once.
+      static bool was[2][3] = {};
+      const bool now[3] = {c.primary, c.secondary, c.menu};
+      static const char* names[2][3] = {{"X", "Y", "MENU"}, {"A", "B", "MENU"}};
+      for (int k = 0; k < 3; ++k)
+        if (now[k] != was[h][k]) was[h][k] = now[k], LOG_I("input", "%s %s %s", h ? "right" : "left", names[h][k], now[k] ? "pressed" : "let go");
+    }
     for (int k = 0; k < 2; ++k) {
       XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
       HeadPose& out = k == 0 ? g_handPoses[h].grip : g_handPoses[h].aim;
@@ -1196,7 +1286,9 @@ bool PanelHit(const HeadPose& aim, double& u, double& v) {
                              {p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}, kPanelWidthM, g_panelHeightM, u, v);
 }
 
+void ForgetEyeViews();  // 9g (below).
 void EndFrameScreen() {
+  ForgetEyeViews();  // 9g: eye 0's image is the screen now.
   const DWORD now = GetTickCount();
   if (now - g_lastScreenFrame > 500) g_screenAnchored = false;  // A new screen moment: place it anew.
   g_lastScreenFrame = now;
@@ -1606,13 +1698,20 @@ DWORD g_wheelAt = 0, g_cutAt = 0;
 // stand-in hands - the user: "no laser pointers"): the runtime allows only so many swapchains, and the wheel and the cut
 // guide had taken six. Their fixed pictures now share one atlas (one swapchain), and the wheel's own picture is let go
 // of a few seconds after the wheel goes.
-Chain g_wheelChain, g_actionAtlas;
+// 9g (user: "the wheel for doors is entirely missing now"; the log: "door action wheel: no swapchain for it now (given
+// up)" the first time it opened - the atlas had taken the last one the runtime allows): the wheel's own picture is drawn
+// into the atlas too (its right-hand 512x512), which is a dynamic swapchain uploaded again when the wheel's lenses change.
+Chain g_actionAtlas;
+std::vector<uint8_t> g_atlasPx;  // The atlas's picture (BGRA), kept to redraw the wheel's part of it.
 std::string g_wheelKey;
-bool g_wheelFailed = false, g_atlasFailed = false;
-DWORD g_wheelShownAt = 0;
+bool g_atlasFailed = false;
 constexpr uint32_t kWheelPx = 512, kWheelHiPx = 160, kWheelDotPx = 32;
-// The atlas: the highlight, the hand's dot and the progress bar along the top; the guide and the circle's frames below.
-constexpr int32_t kAtlasW = wheel::kGuideW + (wheel::kPulseFrames + 2) * wheel::kCircleCell, kAtlasH = static_cast<int32_t>(kWheelHiPx) + wheel::kGuideH;
+// The atlas: the highlight, the hand's dot and the progress bar along the top; the guide and the circle's frames below;
+// the wheel at the right.
+constexpr int32_t kAtlasBaseW = wheel::kGuideW + (wheel::kPulseFrames + 2) * wheel::kCircleCell;
+constexpr int32_t kAtlasW = kAtlasBaseW + static_cast<int32_t>(kWheelPx);
+constexpr int32_t kAtlasH = std::max(static_cast<int32_t>(kWheelHiPx) + wheel::kGuideH, static_cast<int32_t>(kWheelPx));
+constexpr XrRect2Di kWheelRect{{kAtlasBaseW, 0}, {static_cast<int32_t>(kWheelPx), static_cast<int32_t>(kWheelPx)}};
 constexpr XrRect2Di kHiRect{{0, 0}, {static_cast<int32_t>(kWheelHiPx), static_cast<int32_t>(kWheelHiPx)}};
 constexpr XrRect2Di kDotRect{{static_cast<int32_t>(kWheelHiPx), 0}, {static_cast<int32_t>(kWheelDotPx), static_cast<int32_t>(kWheelDotPx)}};
 constexpr XrRect2Di kBarRect{{static_cast<int32_t>(kWheelHiPx + kWheelDotPx) + 2, 2}, {4, 4}};
@@ -1626,19 +1725,29 @@ void Blit(std::vector<uint8_t>& atlas, const wheel::Canvas& c, int32_t x, int32_
     memcpy(&atlas[(size_t(y + r) * kAtlasW + x) * 4], &px[size_t(r) * c.W() * 4], size_t(std::min(c.W(), kAtlasW - x)) * 4);
 }
 
+bool CreateDynamicChain(Chain& c, uint32_t w, uint32_t h);
+bool UploadDynamic(Chain& c, std::vector<uint8_t> px);
+
 bool EnsureAtlas() {
   if (g_actionAtlas.handle || g_atlasFailed) return g_actionAtlas.handle != XR_NULL_HANDLE;
   if (!g_format) return false;
-  std::vector<uint8_t> atlas(size_t(kAtlasW) * kAtlasH * 4, 0);
+  std::vector<uint8_t>& atlas = g_atlasPx;
+  atlas.assign(size_t(kAtlasW) * kAtlasH * 4, 0);
   wheel::Canvas hi(kWheelHiPx, kWheelHiPx), dot(kWheelDotPx, kWheelDotPx), bar(8, 8), guide(wheel::kGuideW, wheel::kGuideH),
       circles((wheel::kPulseFrames + 2) * wheel::kCircleCell, wheel::kCircleCell);
   wheel::DrawHighlight(hi), wheel::DrawCursor(dot), wheel::DrawGuide(guide), wheel::DrawCircleAtlas(circles);
   bar.Disc(4, 4, 8, {0.79f, 0.95f, 0.64f, 0.92f});  // (Its middle 4x4 is used: solid.)
   Blit(atlas, hi, kHiRect.offset.x, kHiRect.offset.y), Blit(atlas, dot, kDotRect.offset.x, kDotRect.offset.y);
   Blit(atlas, bar, kBarRect.offset.x - 2, 0), Blit(atlas, guide, kGuideRect.offset.x, kGuideRect.offset.y), Blit(atlas, circles, kCirclesX, kCirclesY);
-  g_atlasFailed = !MakeStaticChain(g_actionAtlas, kAtlasW, kAtlasH, atlas);
-  LOG_I("xr", "door wheel and tarp cut pictures %s (one %dx%d atlas)", g_atlasFailed ? "UNAVAILABLE" : "ready", kAtlasW, kAtlasH);
-  return !g_atlasFailed;
+  // Tried again each time it's needed (at most every 2 s) rather than given up: another overlay may free one.
+  static DWORD lastTry = 0;
+  if (lastTry && GetTickCount() - lastTry < 2000) return false;
+  lastTry = GetTickCount();
+  const bool ok = CreateDynamicChain(g_actionAtlas, kAtlasW, kAtlasH) && UploadDynamic(g_actionAtlas, atlas);
+  if (!ok && g_actionAtlas.handle) xrDestroySwapchain(g_actionAtlas.handle), g_actionAtlas = Chain{};
+  g_wheelKey.clear();
+  LOG_I("xr", "door wheel and tarp cut pictures %s (one %dx%d atlas)", ok ? "ready" : "UNAVAILABLE (no swapchain now)", kAtlasW, kAtlasH);
+  return ok;
 }
 
 bool CreateDynamicChain(Chain& c, uint32_t w, uint32_t h) {
@@ -1675,17 +1784,7 @@ bool UploadDynamic(Chain& c, std::vector<uint8_t> px) {
 }
 
 bool EnsureWheel(const WheelView& v) {
-  if (g_wheelFailed || !g_format || !EnsureAtlas()) return false;
-  g_wheelShownAt = GetTickCount();
-  if (!g_wheelChain.handle) {
-    if (!CreateDynamicChain(g_wheelChain, kWheelPx, kWheelPx)) {
-      static int fails = 0;
-      if (++fails >= 3) g_wheelFailed = true;
-      LOG_W("xr", "door action wheel: no swapchain for it now%s", g_wheelFailed ? " (given up)" : "");
-      return false;
-    }
-    g_wheelKey.clear();
-  }
+  if (!g_format || !EnsureAtlas()) return false;
   if (v.key == g_wheelKey) return true;
   const auto t0 = std::chrono::steady_clock::now();
   wheel::Canvas c(kWheelPx, kWheelPx);
@@ -1694,7 +1793,8 @@ bool EnsureWheel(const WheelView& v) {
   for (int i : v.icons) icons.push_back(static_cast<wheel::Icon>(std::clamp(i, 0, wheel::kIcons - 1)));
   for (size_t i = 0; i < v.labels.size(); ++i) hudfont::MenuLine(v.labels[i], false, labels[i].coverage, labels[i].w, labels[i].h);
   wheel::DrawWheel(c, icons, labels);
-  if (!UploadDynamic(g_wheelChain, c.Bgra())) return false;
+  Blit(g_atlasPx, c, kWheelRect.offset.x, kWheelRect.offset.y);
+  if (!UploadDynamic(g_actionAtlas, g_atlasPx)) return false;
   g_wheelKey = v.key;
   LOG_I("xr", "door action wheel drawn: %zu lenses (%.1f ms)", icons.size(), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
   return true;
@@ -1726,10 +1826,9 @@ void AddActionLayers(std::vector<XrCompositionLayerBaseHeader*>& layers, XrCompo
     l.size = {static_cast<float>(w), static_cast<float>(h)};
     layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&l));
   };
-  auto whole = [](const Chain& c) { return XrRect2Di{{0, 0}, {static_cast<int32_t>(c.width), static_cast<int32_t>(c.height)}}; };
   auto plus = [](const xrmath::Vec3& a, const xrmath::Vec3& b) { return xrmath::Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; };
   if (wheelOn && !wv.icons.empty() && EnsureWheel(wv)) {
-    add(g_wheelChain, whole(g_wheelChain), wv.orientation, wv.centre, wv.size, wv.size);
+    add(g_actionAtlas, kWheelRect, wv.orientation, wv.centre, wv.size, wv.size);
     const int n = static_cast<int>(wv.icons.size());
     const double radius = wv.size / 2 * 0.97;
     if (wv.highlight >= 0 && wv.highlight < n) {
@@ -1738,8 +1837,6 @@ void AddActionLayers(std::vector<XrCompositionLayerBaseHeader*>& layers, XrCompo
       add(g_actionAtlas, kHiRect, wv.orientation, plus(wv.centre, xrmath::Rotate(wv.orientation, {l.x * radius, l.y * radius, 0.003})), across, across);
     }
     add(g_actionAtlas, kDotRect, wv.orientation, plus(wv.cursor, xrmath::Rotate(wv.orientation, {0, 0, 0.006})), 0.024, 0.024);
-  } else if (!wheelOn && g_wheelChain.handle && GetTickCount() - g_wheelShownAt > 5000) {
-    xrDestroySwapchain(g_wheelChain.handle), g_wheelChain = Chain{}, g_wheelKey.clear();  // Not kept while unused (the limit).
   }
   if (cutOn && EnsureAtlas()) {
     const xrmath::Vec3 d = xrmath::Sub(cv.bottom, cv.top);
@@ -1909,14 +2006,48 @@ std::atomic<double> g_viewZoom{1.0};
 
 
 double g_xrEndFrameMs = 0;  // How long the last xrEndFrame took (the frame-split perf line).
+// 9g (user: "jittering in the right eye, any possible ideas for a fix?"): a stereo tick with one eye's image missing
+// (its pass didn't present, or its copy failed) used to go to the headset as the left image in both eyes, from the head
+// centre at the mono FOV - one frame of the right eye jumped sideways. Now the missing eye shows its last image, declared
+// at the pose and FOV it was drawn with (the compositor reprojects it); counted in the perf log.
+XrCompositionLayerProjectionView g_lastView[2];
+bool g_lastViewValid[2] = {};
+unsigned g_staleEye[2] = {}, g_stereoTicks = 0;
+void ForgetEyeViews() { g_lastViewValid[0] = g_lastViewValid[1] = false; }
 void EndFrame(bool stereo) {
   std::vector<XrCompositionLayerBaseHeader*> layers;
   XrCompositionLayerProjectionView views[2];
   XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+  if (!stereo) ForgetEyeViews();  // A mono frame: eye 0's image isn't the left eye's.
+  if (stereo) {
+    ++g_stereoTicks;
+    for (int i = 0; i < 2; ++i) {
+      const Chain& c = g_chain[i];
+      const bool same = g_lastViewValid[i] && g_lastView[i].subImage.swapchain == c.handle &&
+                        g_lastView[i].subImage.imageRect.extent.width == static_cast<int32_t>(c.width) &&
+                        g_lastView[i].subImage.imageRect.extent.height == static_cast<int32_t>(c.height);
+      if (!g_eyeCopied[i] && same && g_eyeCopied[1 - i]) ++g_staleEye[i];
+      g_lastViewValid[i] = same;
+    }
+    static DWORD since = GetTickCount();
+    if (GetTickCount() - since > 10000) {
+      if (g_staleEye[0] || g_staleEye[1])
+        LOG_I("perf", "stereo frames with an eye's image missing: left %u, right %u of %u (its last image shown again)", g_staleEye[0],
+              g_staleEye[1], g_stereoTicks);
+      g_staleEye[0] = g_staleEye[1] = g_stereoTicks = 0, since = GetTickCount();
+    }
+  }
+  const bool reuse = stereo && g_frameState.shouldRender && (g_eyeCopied[0] || g_eyeCopied[1]) &&
+                     (g_eyeCopied[0] || g_lastViewValid[0]) && (g_eyeCopied[1] || g_lastViewValid[1]);
+  if (stereo && !(g_eyeCopied[0] && g_eyeCopied[1]) && !reuse) stereo = false;  // Nothing to stand in: as before (left image).
   const int imgEye[2] = {0, stereo ? 1 : 0};
-  if (g_frameState.shouldRender && g_eyeCopied[imgEye[0]] && g_eyeCopied[imgEye[1]]) {
+  if (g_frameState.shouldRender && (stereo ? reuse || (g_eyeCopied[0] && g_eyeCopied[1]) : g_eyeCopied[0])) {
     const double hfov = stereo ? g_stereoHFov : g_hfov;
     for (int i = 0; i < 2; ++i) {
+      if (stereo && !g_eyeCopied[i]) {  // 9g: its last image, where it was drawn.
+        views[i] = g_lastView[i];
+        continue;
+      }
       const Chain& c = g_chain[imgEye[i]];
       const float hh = static_cast<float>(hfov * xrmath::kPi / 360.0);
       const float vh = static_cast<float>(xrmath::VerticalFovDeg(hfov, double(c.width) / c.height) * xrmath::kPi / 360.0);
@@ -1933,6 +2064,7 @@ void EndFrame(bool stereo) {
       views[i].fov = {-zh, zh, zv, -zv};
       views[i].subImage.swapchain = c.handle;
       views[i].subImage.imageRect = {{0, 0}, {static_cast<int32_t>(c.width), static_cast<int32_t>(c.height)}};
+      if (stereo) g_lastView[i] = views[i], g_lastViewValid[i] = true;
     }
     layer.space = g_local;
     layer.viewCount = 2;
@@ -2123,6 +2255,7 @@ void EndFrame(bool stereo) {
   ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
   ei.layerCount = static_cast<uint32_t>(layers.size());
   ei.layers = layers.data();
+  WaitEyeCopies();  // 9h: both eyes' pictures finished before the compositor takes them.
   LARGE_INTEGER x0, x1, qpf;
   QueryPerformanceCounter(&x0);
   XrResult r = xrEndFrame(g_session, &ei);
@@ -2188,6 +2321,14 @@ double g_displayHz = 0;  // The headset's rate from the last xrWaitFrame (0 = no
 // for a frame runs from xrWaitFrame's return (at the end of the previous frame) to the frame being sent - the game's whole
 // tick (AI, physics, animation) and then the drawing of both eyes. The two parts are measured apart.
 LARGE_INTEGER g_waitReturnedAt{}, g_drawStartedAt{};
+// 9h (user: "When I first loaded in the right eye jitter was happening but after I reloaded it went away"; the clips: the
+// right picture a headset frame off every third recorded frame - 20 times a second, the beat of 100 fps on a 120 Hz
+// headset; the log: the eye copies done, both eyes drawn from the same pose): with the 100 fps cap each frame started at
+// its own point in the headset's refresh, so over every 50 ms one frame reached SteamVR just as it took the eyes' pictures,
+// one eye at a time - the right one then a frame behind the left. Frames now start where xrWaitFrame itself would let
+// them go (a point in the refresh known from a wait that had to wait: g_refreshAnchor), still 100 a second on average
+// (vr.fps_limit_on_refresh; how often a frame started on the refresh is logged with the headset's rate).
+LARGE_INTEGER g_refreshAnchor{};  // When an xrWaitFrame that waited returned (a point the headset's refresh lets frames go).
 void CapFrameRate() {
   const double limit = mod::Cfg()->GetFloat("vr.fps_limit", 0);
   static LARGE_INTEGER qpf{}, last{};
@@ -2198,7 +2339,14 @@ void CapFrameRate() {
     last = now;
     return;
   }
-  const LONGLONG period = static_cast<LONGLONG>(qpf.QuadPart / limit), due = last.QuadPart + period;
+  const LONGLONG period = static_cast<LONGLONG>(qpf.QuadPart / limit), ideal = last.QuadPart + period;
+  LONGLONG due = ideal;
+  if (g_refreshAnchor.QuadPart && now.QuadPart - g_refreshAnchor.QuadPart < 2 * qpf.QuadPart && g_displayHz > 0 && mod::Cfg()->GetBool("vr.fps_limit_on_refresh", true)) {
+    // The refresh point nearest the frame's time, a little before it so xrWaitFrame (not this sleep) lets it go there.
+    const double refresh = qpf.QuadPart / g_displayHz;
+    const double n = std::floor((ideal - g_refreshAnchor.QuadPart) / refresh + 0.5);
+    due = g_refreshAnchor.QuadPart + static_cast<LONGLONG>(n * refresh) - qpf.QuadPart / 1000;  // 1 ms early.
+  }
   static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
   const LONGLONG spin = qpf.QuadPart / 2000;  // 0.5 ms
   if (timer && due - now.QuadPart > spin) {
@@ -2209,7 +2357,7 @@ void CapFrameRate() {
   do QueryPerformanceCounter(&now);
   while (now.QuadPart < due);
   // A frame far behind (a load, a stall) starts the count again rather than racing to catch up.
-  last.QuadPart = now.QuadPart - due > period ? now.QuadPart : due;
+  last.QuadPart = now.QuadPart - ideal > period ? now.QuadPart : ideal;  // 9h: the 100-a-second schedule kept, not the refresh points.
 }
 
 void BeginNextFrame() {
@@ -2220,9 +2368,11 @@ void BeginNextFrame() {
   // headset's rate, the game's own time per frame (from one wait's return to the next wait) and the time spent waiting.
   static LARGE_INTEGER qpf{}, lastEnd{};
   static double workSum = 0, waitSum = 0;
+  static unsigned onRefresh = 0;  // 9h.
   static unsigned frames = 0;
   static DWORD lastLog = GetTickCount();
   if (!qpf.QuadPart) QueryPerformanceFrequency(&qpf);
+  const profiler::PhaseScope waiting(profiler::kHeadsetWait);  // The profiler's "waiting for the headset".
   CapFrameRate();  // 8l: the 100 fps mode.
   LARGE_INTEGER t0;
   QueryPerformanceCounter(&t0);
@@ -2233,11 +2383,12 @@ void BeginNextFrame() {
   waitSum += double(t1.QuadPart - t0.QuadPart) * 1000.0 / qpf.QuadPart;
   lastEnd = t1;
   g_waitReturnedAt = t1;
+  if (t1.QuadPart - t0.QuadPart >= qpf.QuadPart / 3333) g_refreshAnchor = t1, ++onRefresh;  // 9h: a wait that waited (0.3 ms or more).
   if (XR_SUCCEEDED(wr) && g_frameState.predictedDisplayPeriod > 0) g_displayHz = 1e9 / g_frameState.predictedDisplayPeriod;
   if (GetTickCount() - lastLog > 10000 && frames > 0) {
-    LOG_I("perf", "headset %.1f Hz: %.1f fps to it, game %.2f ms a frame, waiting for the headset %.2f ms", g_frameState.predictedDisplayPeriod > 0 ? 1e9 / g_frameState.predictedDisplayPeriod : 0.0,
-          frames * 1000.0 / (GetTickCount() - lastLog), workSum / frames, waitSum / frames);
-    lastLog = GetTickCount(), workSum = waitSum = 0, frames = 0;
+    LOG_I("perf", "headset %.1f Hz: %.1f fps to it, game %.2f ms a frame, waiting for the headset %.2f ms; %u of %u frames let go by the headset (on its refresh)", g_frameState.predictedDisplayPeriod > 0 ? 1e9 / g_frameState.predictedDisplayPeriod : 0.0,
+          frames * 1000.0 / (GetTickCount() - lastLog), workSum / frames, waitSum / frames, onRefresh, frames);
+    lastLog = GetTickCount(), workSum = waitSum = 0, frames = 0, onRefresh = 0;
   }
   if (XR_FAILED(wr)) return;
   XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
@@ -2328,6 +2479,49 @@ void IdleLoop() {
   }
 }
 
+// The headset's rate, asked for by the game (XR_FB_display_refresh_rate): the fastest the headset offers at or under
+// vr.headset_hz (0 = leave SteamVR's choice). At most once every 5 s, so it can't fight the runtime in a loop.
+void RequestRefreshRate(const char* why) {
+  const double want = mod::Cfg()->GetFloat("vr.headset_hz", 90);
+  if (!g_refreshExt || !g_session || want <= 0) return;
+  static DWORD lastAsk = 0;
+  if (lastAsk && GetTickCount() - lastAsk < 5000) return;
+  static PFN_xrEnumerateDisplayRefreshRatesFB enumRates = nullptr;
+  static PFN_xrGetDisplayRefreshRateFB getRate = nullptr;
+  static PFN_xrRequestDisplayRefreshRateFB requestRate = nullptr;
+  if (!enumRates) {
+    gipa(g_instance, "xrEnumerateDisplayRefreshRatesFB", reinterpret_cast<PFN_xrVoidFunction*>(&enumRates));
+    gipa(g_instance, "xrGetDisplayRefreshRateFB", reinterpret_cast<PFN_xrVoidFunction*>(&getRate));
+    gipa(g_instance, "xrRequestDisplayRefreshRateFB", reinterpret_cast<PFN_xrVoidFunction*>(&requestRate));
+  }
+  if (!enumRates || !getRate || !requestRate) return;
+  uint32_t n = 0;
+  if (XR_FAILED(enumRates(g_session, 0, &n, nullptr)) || !n) return;
+  std::vector<float> rates(n);
+  if (XR_FAILED(enumRates(g_session, n, &n, rates.data()))) return;
+  float now = 0, pick = 0, lowest = 0;
+  getRate(g_session, &now);
+  std::string list;
+  for (float r : rates) {
+    char b[16];
+    snprintf(b, sizeof b, "%s%.0f", list.empty() ? "" : " ", r);
+    list += b;
+    if (r <= want + 0.5 && r > pick) pick = r;
+    if (!lowest || r < lowest) lowest = r;
+  }
+  if (!pick) pick = lowest;
+  lastAsk = GetTickCount();
+  if (std::fabs(now - pick) < 0.5f) {
+    LOG_I("xr", "headset refresh rate %.0f Hz (offered: %s; wanted %.0f) - %s", now, list.c_str(), want, why);
+    return;
+  }
+  const XrResult r = requestRate(g_session, pick);
+  float after = 0;
+  getRate(g_session, &after);
+  LOG_I("xr", "headset refresh rate %.0f Hz -> asked for %.0f (offered: %s; vr.headset_hz %.0f): %s, now %.0f - %s", now, pick, list.c_str(),
+        want, Str(r), after, why);
+}
+
 void PollEvents() {
   XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
   while (xrPollEvent(g_instance, &ev) == XR_SUCCESS) {
@@ -2344,6 +2538,7 @@ void PollEvents() {
         XrResult r = xrBeginSession(g_session, &bi);
         g_sessionRunning = XR_SUCCEEDED(r);
         LOG_I("xr", "xrBeginSession: %s", Str(r));
+        if (g_sessionRunning) RequestRefreshRate("session started");
         if (g_sessionRunning && !g_idleThreadStarted) {
           g_idleThreadStarted = true;
           std::thread(IdleLoop).detach();
@@ -2361,6 +2556,10 @@ void PollEvents() {
         g_head.valid = false;
         g_state = State::Failed;
       }
+    } else if (ev.type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
+      const auto* c = reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&ev);
+      LOG_I("xr", "headset refresh rate changed: %.0f -> %.0f Hz", c->fromDisplayRefreshRate, c->toDisplayRefreshRate);
+      RequestRefreshRate("the rate changed");
     } else if (ev.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
       if (g_actionsReady) RefreshProfiles();
     } else if (ev.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
@@ -2541,7 +2740,7 @@ void TickEnd(FrameKind kind) {
   if (kind == FrameKind::Screen)
     EndFrameScreen();
   else
-    EndFrame(kind == FrameKind::Stereo && g_eyeCopied[0] && g_eyeCopied[1]);
+    EndFrame(kind == FrameKind::Stereo);  // 9g: an eye missing is handled there.
   NoteFrameSplit(kind, endStartedAt);
   g_frameBegun = false;
   if (g_visible) BeginNextFrame();  // Pose for the next tick's PlayerCalcView.

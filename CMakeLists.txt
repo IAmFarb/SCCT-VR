@@ -51,6 +51,7 @@ add_library(scctvr_d3d9 SHARED
   src/core/recon.cpp
   src/diagnostics/stack.cpp
   src/diagnostics/crash.cpp
+  src/diagnostics/profiler.cpp
   src/render/device_hooks.cpp
   src/render/camera_hook.cpp
   src/render/stereo.cpp

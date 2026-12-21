@@ -21,6 +21,9 @@ void SetKey(uint8_t dik, bool down);
 // PLAYTEST-3b run 4: SCCT recentres the Windows cursor to the screen centre every frame (mouse
 // capture), so this is NOT the menu pointer.
 bool GameCursor(long& x, long& y);
+// 9f: when the game last called SetCursorPos (GetTickCount; 0 = never) - every frame while one of its pointer screens
+// (menus, computers, the objectives screen) is up, not in play.
+unsigned long GameCursorTick();
 
 // Relative mouse motion the game received as raw input since the last call (real + injected).
 void TakeRawMouseMotion(long& dx, long& dy);

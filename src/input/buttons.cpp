@@ -85,9 +85,11 @@ void Update(const input::ActionMap& map, const std::function<bool(const std::str
   }
 }
 
-void Tap(const std::string& action) {
+void Tap(const std::string& action) { TapFor(action, 120); }
+
+void TapFor(const std::string& action, unsigned ms) {
   for (GameButton& b : g_buttons)
-    if (action == b.action) b.tapUntil = ticks::In(120);
+    if (action == b.action) b.tapUntil = ticks::In(ms);
 }
 
 void SetHeld(const std::string& action, bool held) {

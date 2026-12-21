@@ -34,6 +34,10 @@ uintptr_t ObjectAt(int index);  // 0 for empty slots or bad reads.
 bool IsLive(uintptr_t obj);      // Still a registered object (not freed memory from an earlier level).
 
 std::string ObjName(uintptr_t obj);
+int32_t ObjNameIndex(uintptr_t obj);  // Its name's slot in the name table (-1 if unreadable): compare with NameIndices.
+// The name table's slots whose text is `text`, ignoring case as the engine does (usually one; empty if no such name yet).
+// Comparing ObjNameIndex against these is the same test as comparing ObjName's text, far cheaper in a loop over objects.
+std::vector<int32_t> NameIndices(const std::string& text);
 uintptr_t ObjClass(uintptr_t obj);
 uintptr_t ObjOuter(uintptr_t obj);
 std::string ObjPath(uintptr_t obj);  // Outer.Outer.Name
@@ -41,6 +45,14 @@ std::string ObjPath(uintptr_t obj);  // Outer.Outer.Name
 // Finds the first object with this name whose class has `className` (e.g. "Class", "Function").
 uintptr_t FindObject(const std::string& name, const std::string& className, const std::string& outerName = "");
 std::vector<uintptr_t> FindInstancesOf(uintptr_t cls, size_t max = 16);
+
+// Object lookups (FindObject/FindProperty by name, FindInstancesOf by class) since the last call: how many, their time.
+struct ScanStats {
+  unsigned byName = 0, byClass = 0;
+  double nameMs = 0, classMs = 0, worstMs = 0;
+  std::string worst;  // What the slowest one looked for.
+};
+ScanStats TakeScanStats();
 
 // Script properties. A UProperty's byte offset inside its owner's instances is found by measuring
 // the UProperty layout once (Actor.Location/Rotation are 12 bytes apart, CollisionRadius/Height 4).

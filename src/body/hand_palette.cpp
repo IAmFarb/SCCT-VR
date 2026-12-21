@@ -1,6 +1,7 @@
 #include "body/hand_palette.h"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <algorithm>
 #include <cmath>
@@ -1198,6 +1199,11 @@ bool EditPalette(unsigned chunkKey, int pass, float regs[57][4], const float mvp
       if (logs++ < 40) LOG_I("hands", "%s hand, finger %d: his animation had it %.0f degrees more open - that's its still pose now", k ? "right" : "left", f, -deg);
     }
   }
+  // 9h (user: "Hands are still displaying wrong on continue game"; the clips: a flat, stretched glove only while Sam was
+  // crouched - a Continue starts him so - and right again once he stood): how far each hand's pieces sit from its palm as
+  // the game poses them, and the palm's offset (K), crouched and standing, logged every 3 s and when he crouches or stands.
+  double farRel[2] = {0, 0};
+  int farSlot[2] = {-1, -1};
   for (int s = 0; s < kSlots; ++s) {
     const uint32_t bit = 1u << s;
     const bool moved = (lHand | rHand) & bit;
@@ -1206,12 +1212,33 @@ bool EditPalette(unsigned chunkKey, int pass, float regs[57][4], const float mvp
     const int k = (lHand & bit) ? 0 : (rHand & bit) ? 1 : -1;
     if (k >= 0 && pin[k]) {  // On the pinned palm: the finger as the game poses it, or (7z) as recorded.
       const Affine relNow = Mul(Inverse(palmNow[k]), FromRegs(regs, s));
+      if (const double d = std::sqrt(relNow.t[0] * relNow.t[0] + relNow.t[1] * relNow.t[1] + relNow.t[2] * relNow.t[2]); d > farRel[k])
+        farRel[k] = d, farSlot[k] = s;
       ToRegs(Mul(pinned[k], OwnFinger(c, T, masks, lengths, k, s, relNow)), regs, s);
     }
     else if (k >= 0) ToRegs(Mul(hand[k], FromRegs(regs, s)), regs, s);
     else if (lHand && rHand && (armOf[0] & bit) && !(armOf[1] & bit)) ToRegs(Point(wrist[0]), regs, s);
     else if (lHand && rHand && (armOf[1] & bit) && !(armOf[0] & bit)) ToRegs(Point(wrist[1]), regs, s);
     else ToRegs(Point(sink), regs, s);
+  }
+  if (pass == 0 && (lHand | rHand)) {  // 9h: see farRel above.
+    static std::map<unsigned, std::pair<DWORD, bool>> lastLog;  // By chunk: when, and crouched then.
+    auto& [at, wasCrouched] = lastLog[chunkKey];
+    if (!at || GetTickCount() - at > 3000 || wasCrouched != T.crouched) {
+      at = GetTickCount(), wasCrouched = T.crouched;
+      auto len = [](const double t[3]) { return std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]); };
+      char side[2][160];
+      for (int k = 0; k < 2; ++k) {
+        if (!pin[k]) {
+          snprintf(side[k], sizeof side[k], "%s not pinned", k ? "R" : "L");
+          continue;
+        }
+        const Affine kNow = Mul(Inverse(T.bone[k]), Mul(worldFromPal, palmNow[k]));
+        snprintf(side[k], sizeof side[k], "%s %u slots, farthest piece %.1f from the palm (slot %d), K %.1f (now %.1f, learnt %u)", k ? "R" : "L",
+                 __popcnt(k ? rHand : lHand), farRel[k], farSlot[k], len(c.handK[k].t), len(kNow.t), c.kLearned[k]);
+      }
+      LOG_I("hands", "chunk %u %s: %s | %s", chunkKey, T.crouched ? "CROUCHED" : "standing", side[0], side[1]);
+    }
   }
   if (g_exportWant && pass == 0) {  // 8h: what this draw did, for the hand editor.
     HandExport& e = g_lastExport;

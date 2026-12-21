@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <string>
 
 #include "comfort/comfort.h"
@@ -39,9 +40,12 @@ uintptr_t FindGoggle(uintptr_t controller) {
   static DWORD lastScan = 0;  // A full object scan: at most every 2 s while there are no goggles (menus).
   if (GetTickCount() - lastScan < 2000) return 0;
   lastScan = GetTickCount();
-  for (int i = 0, n = ue::ObjectCount(); i < n; ++i) {
+  // 2026-12-08 (performance): the class's name compared by its name-table slot first (a number), its text only then.
+  const std::vector<int32_t> goggleName = ue::NameIndices("EGoggle");
+  for (int i = 0, n = goggleName.empty() ? 0 : ue::ObjectCount(); i < n; ++i) {
     const uintptr_t o = ue::ObjectAt(i);
-    if (o && ue::ObjName(ue::ObjClass(o)) == "EGoggle" && ue::ObjName(ue::ObjOuter(o)) != "Echelon" && (!pkg || ue::ObjOuter(o) == pkg)) {
+    if (!o || std::find(goggleName.begin(), goggleName.end(), ue::ObjNameIndex(ue::ObjClass(o))) == goggleName.end()) continue;
+    if (ue::ObjName(ue::ObjClass(o)) == "EGoggle" && ue::ObjName(ue::ObjOuter(o)) != "Echelon" && (!pkg || ue::ObjOuter(o) == pkg)) {
       g_goggle = o;
       LOG_I("gesture", "goggles: %s", ue::ObjPath(o).c_str());
       break;

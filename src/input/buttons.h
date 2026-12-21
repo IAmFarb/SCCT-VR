@@ -14,6 +14,7 @@ void Update(const input::ActionMap& map, const std::function<bool(const std::str
 void ReleaseAll();
 std::vector<std::string> Held();          // Actions whose game key is held now (simulator checks).
 void Tap(const std::string& action);      // Press an action's key for ~120 ms (applied by the next Update).
+void TapFor(const std::string& action, unsigned ms);  // 9h: the same, held for `ms` (let go by itself).
 void SetHeld(const std::string& action, bool held);  // 8b: hold an action's key down until released (next Updates).
 void Watchdog(bool screenContext);         // Every Draw: releases in menus, without ticks, or unfocused.
 

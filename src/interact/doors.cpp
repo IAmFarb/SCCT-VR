@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
 
 #include "comfort/comfort.h"
 #include "core/mod.h"
+#include "core/ticks.h"
 #include "core/ue_reflect.h"
 #include "core/xr_math.h"
 #include "diagnostics/log.h"
@@ -130,6 +132,111 @@ void ScanDoors(uintptr_t controller) {
     for (uintptr_t obj : ue::FindInstancesOf(cls, 1024))
       if (DoorOf(obj)) g_doorInteractions.push_back(obj);
   LOG_I("door", "%zu door handles in this level", g_doorInteractions.size());
+}
+
+// 9f (user's clip: "someone opening a door really hard on me and my vision bugs out and I'm not able to recover"; the
+// log: a grip let go at an open door closed it - the game's DoClose didn't move it (Sam was in its way), so the retry's
+// Close swung it through him and Sam stood inside the door, stuck). A door's slab in the floor plane: from its hinge
+// (the door's Location) through its handle and 15% past it (as the door bash measured it).
+struct Slab {
+  double hx = 0, hy = 0, ex = 0, ey = 0, kz = 0;  // Hinge, hinge -> slab end, the handle's height.
+};
+bool SlabOf(uintptr_t interaction, uintptr_t door, Slab& s) {
+  const uintptr_t knob = ue::Read<uintptr_t>(interaction + g_off.owner);
+  if (!knob || g_off.location < 0) return false;
+  s.hx = ue::Read<float>(door + g_off.location), s.hy = ue::Read<float>(door + g_off.location + 4);
+  s.ex = (ue::Read<float>(knob + g_off.location) - s.hx) * 1.15, s.ey = (ue::Read<float>(knob + g_off.location + 4) - s.hy) * 1.15;
+  s.kz = ue::Read<float>(knob + g_off.location + 8);
+  return s.ex * s.ex + s.ey * s.ey >= 1;
+}
+// Floor-plane distance from (x, y) to the slab; (nx, ny) the unit direction from the slab's nearest point to (x, y).
+double ToSlab(const Slab& s, double x, double y, double& nx, double& ny) {
+  const double len2 = s.ex * s.ex + s.ey * s.ey;
+  const double t = std::clamp(((x - s.hx) * s.ex + (y - s.hy) * s.ey) / len2, 0.0, 1.0);
+  const double dx = x - (s.hx + s.ex * t), dy = y - (s.hy + s.ey * t), d = std::hypot(dx, dy);
+  if (d > 1e-3) {
+    nx = dx / d, ny = dy / d;
+  } else {  // On the slab's line: one side first (the other is tried too).
+    const double l = std::sqrt(len2);
+    nx = -s.ey / l, ny = s.ex / l;
+  }
+  return d;
+}
+double SamRadius(uintptr_t pawn) {
+  static const int off = ue::OffsetOf("Actor", "CollisionRadius");
+  const double r = off >= 0 ? ue::Read<float>(pawn + off) : 0.0;
+  return r > 5 && r < 200 ? r : 35.0;
+}
+
+// True if Sam stands where the door swings: within its reach of the hinge (plus his radius), at its height.
+bool SamInSwing(uintptr_t controller, uintptr_t door) {
+  const uintptr_t pawn = ue::Read<uintptr_t>(controller + g_off.pawn);
+  if (!pawn || g_off.location < 0) return false;
+  ScanDoors(controller);
+  const double px = ue::Read<float>(pawn + g_off.location), py = ue::Read<float>(pawn + g_off.location + 4),
+               pz = ue::Read<float>(pawn + g_off.location + 8), r = SamRadius(pawn);
+  for (uintptr_t i : g_doorInteractions) {
+    Slab s;
+    if (DoorOf(i) != door || !SlabOf(i, door, s) || std::fabs(pz - s.kz) > 110) continue;
+    if (std::hypot(px - s.hx, py - s.hy) < std::hypot(s.ex, s.ey) + r) return true;
+  }
+  return false;
+}
+
+// 9f: Sam inside a door - his centre nearer its slab than 60% of his radius, which his collision can't reach unless
+// something swung the door through him - for half a second, the door still and Sam walking: put just clear of the slab
+// on the side he's on, by the engine's SetLocation (which refuses a blocked spot; then the other side is tried). Never
+// a write to his Location (the collision hash: exe+0x1E566C).
+void FreeSamFromDoor(uintptr_t controller) {
+  static DWORD nextCheck = 0, insideSince = 0;
+  const DWORD now = GetTickCount();
+  if (ticks::Before(nextCheck, now)) return;
+  nextCheck = ticks::In(250);
+  const uintptr_t pawn = ue::Read<uintptr_t>(controller + g_off.pawn);
+  if (!pawn || g_off.location < 0 || g_off.target < 0 || !mod::Cfg()->GetBool("comfort.free_from_doors", true) ||
+      comfort::LiveState(controller) != "s_PlayerWalking") {
+    insideSince = 0;
+    return;
+  }
+  ScanDoors(controller);
+  const double px = ue::Read<float>(pawn + g_off.location), py = ue::Read<float>(pawn + g_off.location + 4),
+               pz = ue::Read<float>(pawn + g_off.location + 8), r = SamRadius(pawn);
+  uintptr_t door = 0;
+  double best = r * 0.6, nx = 0, ny = 0;
+  for (uintptr_t i : g_doorInteractions) {
+    const uintptr_t d = DoorOf(i);
+    Slab s;
+    if (!d || !SlabOf(i, d, s) || std::fabs(pz - s.kz) > 110) continue;
+    if (std::hypot(px - s.hx, py - s.hy) > std::hypot(s.ex, s.ey) + r) continue;  // Cheap: out of its reach.
+    if (ue::Read<int32_t>(d + g_off.rotation + 4) != ue::Read<int32_t>(d + g_off.target + 4)) continue;  // Still swinging.
+    double ux, uy;
+    const double dist = ToSlab(s, px, py, ux, uy);
+    if (dist < best) best = dist, door = d, nx = ux, ny = uy;
+  }
+  if (!door) {
+    insideSince = 0;
+    return;
+  }
+  if (!insideSince) {
+    insideSince = now;
+    return;
+  }
+  if (now - insideSince < 500) return;
+  insideSince = 0;
+  static const uintptr_t setLocation = ue::FindObject("SetLocation", "Function", "Actor");
+  if (!setLocation) return;
+  const double qx = px - nx * best, qy = py - ny * best, out = r + 6;  // The slab's nearest point, then clear of it.
+  for (const double side : {1.0, -1.0}) {
+    alignas(8) uint8_t parms[32] = {};
+    const float to[3] = {static_cast<float>(qx + nx * out * side), static_cast<float>(qy + ny * out * side), static_cast<float>(pz)};
+    memcpy(parms, to, sizeof to);
+    if (camera::CallFunction(pawn, setLocation, parms) && (ue::Read<uint32_t>(reinterpret_cast<uintptr_t>(parms) + 12) & 1)) {
+      LOG_I("door", "Sam was inside %s (%.0f units from its slab): moved %.0f units out, %s side", ue::ObjName(door).c_str(), best,
+            out - best * side, side > 0 ? "his" : "the other");
+      return;
+    }
+  }
+  LOG_W("door", "Sam is inside %s (%.0f units from its slab) and neither side of it is free", ue::ObjName(door).c_str(), best);
 }
 
 uintptr_t TriggerFor(uintptr_t door) {
@@ -384,7 +491,7 @@ void BashHand(uintptr_t controller, const bool grips[2], int dom) {  // One hand
   LARGE_INTEGER q;
   QueryPerformanceCounter(&q);
   const double t = double(q.QuadPart) / freq.QuadPart;
-  if (!head.valid || !hp.valid || !cfg->GetBool("input.door_bash", true)) {
+  if (!head.valid || !hp.valid || !cfg->GetBool("input.door_bash", false)) {  // 9f: off (user: "disable that and keep the circle wheel")
     lastT = 0;
     return;
   }
@@ -469,10 +576,16 @@ void OnPlayerTick(uintptr_t controller, bool interactHeld) {
     g_closeRetry = 0;
     if (g_off.close && g_off.target >= 0 && IsOpenYaw(ue::Read<int32_t>(d + g_off.rotation + 4), ue::Read<int32_t>(d + g_off.closed + 4)) &&
         ue::Read<int32_t>(d + g_off.target + 4) != ue::Read<int32_t>(d + g_off.closed + 4)) {
-      camera::CallFunction(d, g_off.close, nullptr);
-      LOG_I("door", "%s didn't start closing: trying its Close", ue::ObjName(d).c_str());
+      // 9f: the game's DoClose holds a door that would hit Sam - its Close swung it through him (stuck inside it).
+      if (SamInSwing(controller, d)) {
+        LOG_I("door", "%s didn't start closing: Sam is in its way, left open", ue::ObjName(d).c_str());
+      } else {
+        camera::CallFunction(d, g_off.close, nullptr);
+        LOG_I("door", "%s didn't start closing: trying its Close", ue::ObjName(d).c_str());
+      }
     }
   }
+  if (Resolve()) FreeSamFromDoor(controller);  // 9f.
   // The interact button at a door: tap = Swing; hold = stealth (the same as holding grip).
   if (interactHeld && g_hold.phase == Phase::None && !g_buttonConsumed && mod::Cfg()->GetBool("input.door_hands", true) &&
       Resolve()) {

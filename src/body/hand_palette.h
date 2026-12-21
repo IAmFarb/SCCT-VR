@@ -69,6 +69,7 @@ struct Targets {
   // 8p (user: "the hands slowly gliding back in after using [the EEV]"): his hand bone vs his drawn palm (K) is learned only
   // while this is set - not in the EEV, whose pose taught it a wrong K that took seconds to unlearn after.
   bool learnK = true;
+  bool crouched = false;  // 9h: Sam crouched (Pawn.bIsCrouched) - his hands broke while crouched (a Continue starts so).
   unsigned palmLearnFrames = 600;  // 9b: K learns from this many still frames, then stays (body.palm_learn_frames).
   bool learnOpen[2] = {false, false};  // 8p: this hand empty, him standing or walking: its fingers' open pose may be learned.
   double knuckleDeg = 55, tipDeg = 80, thumbDeg = 25, leftSign = 1;  // 7z: the bends at a full curl.

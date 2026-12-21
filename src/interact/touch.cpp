@@ -54,9 +54,12 @@ void EnsureInteractionClasses() {
   const int n = ue::ObjectCount();
   if (std::abs(n - g_classesAtCount) > 500) {
     g_interactionClasses.clear(), g_classesAtCount = n;
+    // 2026-12-08 (performance): "is it a class?" by the class's name-table slot (a number) first, its text only then.
+    const std::vector<int32_t> classWord = ue::NameIndices("Class");
     for (int i = 0; i < n; ++i) {
       const uintptr_t o = ue::ObjectAt(i);
-      if (!o || ue::ObjName(ue::ObjClass(o)) != "Class") continue;
+      if (!o || std::find(classWord.begin(), classWord.end(), ue::ObjNameIndex(ue::ObjClass(o))) == classWord.end()) continue;
+      if (ue::ObjName(ue::ObjClass(o)) != "Class") continue;
       const std::string c = ue::ObjName(o);
       if (c.size() < 12 || c.compare(c.size() - 11, 11, "Interaction") != 0 || c == "EInteractObject") continue;
       if (c.find("Npc") != std::string::npos || c.find("Door") != std::string::npos || c.find("Exit") != std::string::npos ||
@@ -229,9 +232,80 @@ void TwoHandGrab(uintptr_t controller) {
   LOG_I("touch", "two-hand thrust, but no guard in reach to grab (offered:%s)", offered.empty() ? " nothing" : offered.c_str());
 }
 
+// 9h (user: "still not being able to turn off the light in the same room. Whenever I try the door next to it gets
+// activated"; the log, every time: "ETriggerInteraction12 (8 cm away, 2 of 2)" and then s_OpenDoor): the game's Interaction
+// key, tapped, runs the first thing it offers - its choice was set to the switch and the door opened anyway. Its own way to
+// another one is its interaction menu: Interaction held, the one wanted chosen, let go (the wrist's menu works so). So for
+// anything but the first, Interaction is held for input.touch_pick_hold_ms with the game's choice kept on it every tick
+// (found by what it is: the list may change order), then let go. The first is tapped as before. The hold is a long tap
+// (buttons::TapFor), so the key is let go on time even if these ticks stop.
+// 9h, again (user: "the light switch still isn't working"; the log: "ETriggerInteraction12 chosen ... (2 of 2): Interaction
+// held 407 ms and let go", then s_OpenDoor every time): held or tapped, the game runs the FIRST thing on its list, whatever
+// its choice says. So the one wanted is now moved to the front of the game's list (swapped with the first; only the order
+// changes) and kept there every tick for input.touch_pick_keep_ms while Interaction is tapped. Logged: how often the game
+// had put it back, and what Sam did.
+struct HeldPick {
+  uintptr_t what = 0, first = 0;  // The one wanted, and what was first before it.
+  DWORD at = 0, keep = 0;
+  unsigned putBack = 0;  // Ticks the game had it off the front again.
+  std::string state;     // Sam's state when it was tapped.
+} g_pick;
+
+DWORD PickKeepMs() {
+  return static_cast<DWORD>(std::clamp(static_cast<double>(mod::Cfg()->GetFloat("input.touch_pick_keep_ms", 400)), 100.0, 2000.0));
+}
+
+// Puts `what` first on the game's list (swapped with the first). Its place before, or -1 if it isn't offered.
+int MoveToFront(uintptr_t controller, uintptr_t what) {
+  if (!Resolve() || !what) return -1;
+  const uintptr_t mgr = ue::Read<uintptr_t>(controller + g_offIManager);
+  const uintptr_t data = mgr ? ue::Read<uintptr_t>(mgr + g_offInteractions) : 0;
+  const int32_t num = mgr ? ue::Read<int32_t>(mgr + g_offInteractions + 4) : 0;
+  if (!data || num <= 0 || num > 64) return -1;
+  auto* list = reinterpret_cast<uintptr_t*>(data);
+  for (int i = 0; i < num; ++i) {
+    if (list[i] != what) continue;
+    if (i > 0) std::swap(list[0], list[i]);
+    SelectInteraction(controller, 0);
+    return i;
+  }
+  return -1;
+}
+
+void DrivePick(uintptr_t controller) {
+  if (!g_pick.what) return;
+  const int was = MoveToFront(controller, g_pick.what);
+  if (was > 0) ++g_pick.putBack;
+  const DWORD held = GetTickCount() - g_pick.at;
+  const std::string& now = comfort::LiveState(controller);
+  if (was < 0 || held >= g_pick.keep || now != g_pick.state) {
+    LOG_I("touch", "%s kept first on the game's list for %lu ms (it was behind %s; put back by the game %u time(s)); Sam %s -> %s",
+          ue::ObjName(g_pick.what).c_str(), held, ue::ObjName(g_pick.first).c_str(), g_pick.putBack, g_pick.state.c_str(),
+          now.c_str());
+    g_pick = {};
+  }
+}
+
 }  // namespace
 
+void RunInteraction(uintptr_t controller, uintptr_t interaction, int index) {
+  if (index <= 0 || !interaction) {  // The first one: the game's tap runs it.
+    SelectInteraction(controller, std::max(index, 0));
+    buttons::Tap("interact");
+    return;
+  }
+  const uintptr_t first = InteractionAt(controller, 0);
+  if (MoveToFront(controller, interaction) < 0) {  // Not offered any more: as before.
+    SelectInteraction(controller, index);
+    buttons::Tap("interact");
+    return;
+  }
+  buttons::Tap("interact");
+  g_pick = {interaction, first, GetTickCount(), PickKeepMs(), 0, comfort::LiveState(controller)};
+}
+
 void OnPlayerTick(uintptr_t controller, const bool grips[2], const bool skip[2]) {
+  DrivePick(controller);  // 9h.
   if (g_lungeAt && !g_lungeState.empty() && GetTickCount() - g_lungeAt > 1000) {  // 7q: what the lunge led to.
     LOG_I("touch", "1 s after the lunge from the pipe: %s -> %s", g_lungeState.c_str(), comfort::LiveState(controller).c_str());
     g_lungeState.clear();
@@ -333,6 +407,21 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], const bool skip[2])
       LOG_D("touch", "%s hand grip: %s at %.0f cm", k == input::kLeft ? "left" : "right", ue::ObjName(obj).c_str(), d);
       if (d < bestD) bestD = d, best = i;
     }
+    // 9g (user's clip: "trying to use a light switch on cargo ship and it kept accidentally opening the door. Maybe make the
+    // interaction have a smaller range?"; the log: the game offered only the sliding door, its interaction 37-55 cm from the
+    // hand, while the hand was on the switch the game didn't offer yet): a grip right at something else (within
+    // input.touch_at_hand_cm) never takes an interaction 15 cm or more further away - it does nothing instead.
+    if (!forcePress[k] && (best >= 0 || handle)) {
+      double atD = 0;
+      const uintptr_t at = NearestLevelInteraction(hand, cfg->GetFloat("input.touch_at_hand_cm", 25.0), atD);
+      const uintptr_t offered = best >= 0 ? ue::Read<uintptr_t>(data + best * 4) : 0;
+      const double usedD = std::min(best >= 0 ? bestD : 1e9, handle ? handleD : 1e9);
+      if (at && at != offered && at != handle && !StandingGuard(at) && atD + 15 < usedD) {
+        LOG_I("touch", "%s hand is at %s (%.0f cm) - the game doesn't offer it from here; %s (%.0f cm) not used", k == input::kLeft ? "left" : "right",
+              ue::ObjName(at).c_str(), atD, ue::ObjName(handle && (best < 0 || handleD < bestD) ? handle : offered).c_str(), usedD);
+        continue;
+      }
+    }
     if (handle && (best < 0 || handleD < bestD) && doors::GripDoor(controller, handle, k)) {
       g_holding[k] = true;  // The door module decides click (swing) or hold (stealth); the grip stays ours.
       if (forcePress[k]) pendingHand = -1;
@@ -415,8 +504,7 @@ void OnPlayerTick(uintptr_t controller, const bool grips[2], const bool skip[2])
       continue;
     }
     if (forcePress[k]) ++g_pendingTaps, g_lastTapAt = GetTickCount();  // 9b: used - tried again if the game doesn't take it.
-    *reinterpret_cast<int32_t*>(mgr + g_offSelected) = best;
-    buttons::Tap("interact");
+    RunInteraction(controller, chosen, best);  // 9h: the first tapped; another chosen by holding Interaction.
     if (ue::ObjName(ue::ObjClass(chosen)) == "EPickupInteraction") throwing::NotePickup(k);  // 8e: held in this hand after.
     g_holding[k] = true;
     xr::Pulse(k, 0.5f, 0.05f);
@@ -503,5 +591,26 @@ namespace scctvr::touch {
 std::vector<uintptr_t> LevelInteractionsNow() {
   if (!Resolve()) return {};
   return LevelInteractions();
+}
+
+bool OfferableWhileAiming(uintptr_t a) {
+  if (!a || !ue::IsLive(a)) return false;
+  static const int offOwner = ue::OffsetOf("Actor", "Owner");
+  const uintptr_t owner = offOwner >= 0 ? ue::Read<uintptr_t>(a + offOwner) : 0;
+  const std::string ownerCls = owner ? ue::ObjName(ue::ObjClass(owner)) : "";
+  const char* why = nullptr;
+  if (!throwing::ActorCollides(a)) why = "its collision is off";
+  else if (bodies::IsBodyPickup(a)) why = "a body's";
+  else if (ownerCls.find("Npc") != std::string::npos || ownerCls.find("Pawn") != std::string::npos ||
+           ownerCls.find("Controller") != std::string::npos || ownerCls.find("EAI") == 0)
+    why = "a guard's";
+  static std::vector<uintptr_t> logged;  // Each one once (a level has a few dozen at most).
+  if (std::find(logged.begin(), logged.end(), a) == logged.end()) {
+    if (logged.size() > 512) logged.clear();
+    logged.push_back(a);
+    LOG_I("marker", "while aiming: %s (%s, owner %s) %s%s", ue::ObjName(a).c_str(), ue::ObjName(ue::ObjClass(a)).c_str(),
+          owner ? ue::ObjName(owner).c_str() : "none", why ? "not marked - " : "marked", why ? why : "");
+  }
+  return !why;
 }
 }  // namespace scctvr::touch

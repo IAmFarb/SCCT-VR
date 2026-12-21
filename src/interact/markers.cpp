@@ -145,7 +145,8 @@ void OnPlayerTick(uintptr_t controller) {
   if (data && num > 0 && num <= 64)
     for (int i = 0; i < num; ++i) cands.push_back(ue::Read<uintptr_t>(data + i * 4));
   else if (aiming && cfg->GetBool("ui.markers_while_aiming", true))
-    cands = touch::LevelInteractionsNow();
+    for (const uintptr_t a : touch::LevelInteractionsNow())
+      if (touch::OfferableWhileAiming(a)) cands.push_back(a);
   if (!cands.empty() && xr::Head().valid && camera::TrackingToWorld(xr::Head().position, head)) {
     for (const uintptr_t a : cands) {
       if (!a) continue;
@@ -195,9 +196,18 @@ void OnPlayerTick(uintptr_t controller) {
   }
   std::sort(nearby.begin(), nearby.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
   std::vector<xr::Marker> out;
+  // 2026-12-08 (user's clip: "computers have 2 interaction markers"; the log: a computer's EComputerInteraction and the
+  // ETriggerInteraction beside it, its switch, both listed): one thing worked from one place gets one marker - a marker
+  // within ui.marker_merge_cm of a nearer one is left out (guards' markers are never merged).
+  const double merge = cfg->GetFloat("ui.marker_merge_cm", 60.0);
+  std::vector<xrmath::Vec3> kept;
   for (const auto& [d, m] : nearby) {
+    if (!m.grab && std::any_of(kept.begin(), kept.end(), [&](const xrmath::Vec3& k) {
+          return (k.x - m.pos.x) * (k.x - m.pos.x) + (k.y - m.pos.y) * (k.y - m.pos.y) + (k.z - m.pos.z) * (k.z - m.pos.z) < merge * merge;
+        }))
+      continue;
     xrmath::Vec3 t;
-    if (out.size() < 8 && camera::WorldToTracking(m.pos, t)) out.push_back({t, m.grab});
+    if (out.size() < 8 && camera::WorldToTracking(m.pos, t)) out.push_back({t, m.grab}), kept.push_back(m.pos);
   }
   xr::SetMarkers(out);
 }
